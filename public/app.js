@@ -164,16 +164,69 @@
         return false; // default
       },
       image(href, title, alt) {
-        if (href && !isExternal(href)) {
-          const resolved = resolveRel(fileDir, decodeURI(href));
-          return `<img src="${rawURL(project, resolved)}" alt="${esc(alt || '')}"${title ? ` title="${esc(title)}"` : ''} loading="lazy">`;
-        }
-        return false;
+        // Obsidian-style size hint in the alt: "Name|140" or "Name|140x100".
+        const hint = /\s*\|\s*(\d+)(?:x(\d+))?\s*$/.exec(alt || '');
+        if (hint) alt = alt.slice(0, hint.index);
+        const external = !href || isExternal(href);
+        if (external && !hint) return false;
+        const src = external ? href : rawURL(project, resolveRel(fileDir, decodeURI(href)));
+        const size = hint
+          ? ` style="width:${hint[1]}px;${hint[2] ? `aspect-ratio:${hint[1]}/${hint[2]};` : ''}height:auto"`
+          : '';
+        return `<img src="${esc(src)}" alt="${esc(alt || '')}"${title ? ` title="${esc(title)}"` : ''}${size} loading="lazy">`;
       },
     };
     marked.use({ renderer });
     return marked.parse(text).replace(STYLE_BLOCK, '');
   }
+
+  /* ---------- image lightbox ---------- */
+
+  let lightbox = null;
+
+  function closeLightbox() {
+    if (!lightbox) return;
+    lightbox.remove();
+    lightbox = null;
+    window.removeEventListener('keydown', lightboxKey, true);
+  }
+
+  // Window capture runs before annotate.js's document listener, so Esc here is
+  // the lightbox's alone.
+  function lightboxKey(e) {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    closeLightbox();
+  }
+
+  function openLightbox(img) {
+    closeLightbox();
+    lightbox = document.createElement('figure');
+    lightbox.className = 'lightbox';
+    const big = document.createElement('img');
+    big.src = img.currentSrc || img.src;
+    big.alt = img.alt;
+    lightbox.append(big);
+    if (img.alt) {
+      const cap = document.createElement('figcaption');
+      cap.textContent = img.alt;
+      lightbox.append(cap);
+    }
+    lightbox.addEventListener('click', closeLightbox);
+    document.body.append(lightbox);
+    window.addEventListener('keydown', lightboxKey, true);
+  }
+
+  els.page.addEventListener('click', (e) => {
+    const img = e.target.closest('.md img');
+    if (!img || img.closest('a')) return;
+    if (!window.getSelection().isCollapsed) return; // mid-selection for an annotation
+    openLightbox(img);
+  });
+
+  // A re-render (autoreload, navigation) replaces the image the overlay shows.
+  new MutationObserver(closeLightbox).observe(els.page, { childList: true });
 
   /* ---------- mdt transclusion ---------- */
 

@@ -77,6 +77,17 @@ On phones (≤ 900 px) the sidebar becomes a drawer behind the ☰ button.
   YAML frontmatter as a card, relative images/links served from the project,
   mermaid diagrams (lazy-loaded from CDN when present).
 - ToC on wide screens with scroll-spy.
+- Image size hint in the alt text, Obsidian style: `![Name|140](img/x.jpg)` renders 140 px wide, `![Name|140x100](img/x.jpg)` sets width and height.
+
+  The hint is stripped from the alt and works for local and external images.
+
+  Inside a table cell the pipe must be escaped: `![Name\|140](img/x.jpg)`.
+
+- Click or tap an image to enlarge it in a lightbox (alt text as caption).
+
+  Esc, a click or a tap closes it.
+
+  Images inside a link keep the link's behaviour.
 - Autoreload: open file re-renders ~2 s after it changes on disk.
 - PDFs are listed alongside the notes and open in a new browser tab. See below.
 - Search: `/` focuses the box, Enter searches the current project (server-side grep).

@@ -562,6 +562,36 @@ body {
   max-width: 100%;
   border-radius: 4px;
   margin: 0.5em 0;
+  cursor: zoom-in;
+}
+.md a img { cursor: pointer; }
+.md td img, .md th img { display: block; margin: 0; }
+.md td { vertical-align: middle; }
+
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.82);
+  cursor: zoom-out;
+}
+.lightbox img {
+  max-width: 100%;
+  max-height: calc(100% - 40px);
+  object-fit: contain;
+  border-radius: 4px;
+}
+.lightbox figcaption {
+  color: #eee;
+  font: 13px/1.3 var(--mono);
+  text-align: center;
 }
 
 .md code {
@@ -599,7 +629,6 @@ body {
 .md td {
   border: 1px solid var(--rule-strong);
   padding: 6px 13px;
-  vertical-align: top;
 }
 .md tr:nth-child(2n) td { background: var(--code-bg); }
 
