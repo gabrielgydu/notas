@@ -173,7 +173,7 @@
         const size = hint
           ? ` style="width:${hint[1]}px;${hint[2] ? `aspect-ratio:${hint[1]}/${hint[2]};` : ''}height:auto"`
           : '';
-        return `<img src="${esc(src)}" alt="${esc(alt || '')}"${title ? ` title="${esc(title)}"` : ''}${size} loading="lazy">`;
+        return `<img${hint ? ' class="sized"' : ''} src="${esc(src)}" alt="${esc(alt || '')}"${title ? ` title="${esc(title)}"` : ''}${size} loading="lazy">`;
       },
     };
     marked.use({ renderer });

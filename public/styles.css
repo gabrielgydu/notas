@@ -566,6 +566,9 @@ body {
 }
 .md a img { cursor: pointer; }
 .md td img, .md th img { display: block; margin: 0; }
+/* A hinted thumbnail keeps its width in a cell: max-width would let auto table
+   layout squeeze the column to nothing. The table scrolls sideways instead. */
+.md td img.sized, .md th img.sized { max-width: none; }
 .md td { vertical-align: middle; }
 
 .lightbox {
