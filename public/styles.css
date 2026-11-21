@@ -569,6 +569,11 @@ body {
 /* A hinted thumbnail keeps its width in a cell: max-width would let auto table
    layout squeeze the column to nothing. The table scrolls sideways instead. */
 .md td img.sized, .md th img.sized { max-width: none; }
+/* Phone: a fixed pixel cap (not a percentage) so the thumbnail column cannot
+   collapse, yet the text columns keep room. */
+@media (max-width: 900px) {
+  .md td img.sized, .md th img.sized { max-width: 88px; height: auto; }
+}
 .md tr:has(img) td { vertical-align: middle; }
 
 .lightbox {
