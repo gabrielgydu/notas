@@ -569,7 +569,7 @@ body {
 /* A hinted thumbnail keeps its width in a cell: max-width would let auto table
    layout squeeze the column to nothing. The table scrolls sideways instead. */
 .md td img.sized, .md th img.sized { max-width: none; }
-.md td { vertical-align: middle; }
+.md tr:has(img) td { vertical-align: middle; }
 
 .lightbox {
   position: fixed;
@@ -632,6 +632,7 @@ body {
 .md td {
   border: 1px solid var(--rule-strong);
   padding: 6px 13px;
+  vertical-align: top;
 }
 .md tr:nth-child(2n) td { background: var(--code-bg); }
 
