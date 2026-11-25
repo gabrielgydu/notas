@@ -1380,3 +1380,7 @@ body {
     text-align: center;
   }
 }
+
+/* Mermaid label boxes are exactly as wide as the measured text; if a browser renders the
+   font a hair wider, let the glyph spill into the node's own padding instead of clipping. */
+.mermaid foreignObject { overflow: visible; }

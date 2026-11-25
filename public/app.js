@@ -440,7 +440,16 @@
       state.mermaidLoaded = true;
     }
     const dark = document.documentElement.dataset.theme === 'dark';
-    window.mermaid.initialize({ startOnLoad: false, theme: dark ? 'dark' : 'neutral' });
+    // Mermaid sizes every label box to the exact text width it measures, so a font that
+    // changes after the measurement clips the last letters. Pin one family (the page's
+    // own sans stack, not mermaid's "trebuchet ms" default, which this machine lacks and
+    // resolves differently per browser) and wait for web fonts before measuring.
+    if (document.fonts && document.fonts.ready) await document.fonts.ready.catch(() => null);
+    window.mermaid.initialize({
+      startOnLoad: false,
+      theme: dark ? 'dark' : 'neutral',
+      fontFamily: getComputedStyle(container.querySelector('.md') || container).fontFamily,
+    });
     blocks.forEach((code) => {
       const div = document.createElement('div');
       div.className = 'mermaid';
