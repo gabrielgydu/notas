@@ -80,6 +80,12 @@
   --ann-claude-bg: rgba(130, 80, 223, 0.13);
   --ann-claude-line: #8250df;
 
+  /* tracked changes: <ins> and <del class="cut"> */
+  --diff-add: #116329;
+  --diff-add-bg: rgba(46, 160, 67, 0.14);
+  --diff-del: #c21f2b;
+  --diff-del-bg: rgba(255, 129, 130, 0.16);
+
   --hl-comment: #57606a;
   --hl-keyword: #cf222e;
   --hl-string: #0a3069;
@@ -119,6 +125,11 @@
   --ann-note-line: #6fb47a;
   --ann-claude-bg: rgba(158, 132, 216, 0.18);
   --ann-claude-line: #a793d8;
+
+  --diff-add: #86c592;
+  --diff-add-bg: rgba(96, 176, 110, 0.15);
+  --diff-del: #e0908a;
+  --diff-del-bg: rgba(214, 108, 102, 0.15);
 
   --hl-comment: #75757e;
   --hl-keyword: #dcdce0;
@@ -532,6 +543,24 @@ body {
 
 .md strong { font-weight: 700; }
 .md em { font-style: italic; }
+
+/* Tracked changes, written into a note as raw HTML: <ins>added</ins> and
+   <del class="cut">removed</del>. `~~strike~~` renders a bare <del>, so the
+   red needs the class. Coloured text on a faint wash: a change must not read
+   as one of the highlighter marks, which are stronger tints on plain ink. */
+.md ins {
+  color: var(--diff-add);
+  background: var(--diff-add-bg);
+  text-decoration: none;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+.md del.cut {
+  color: var(--diff-del);
+  background: var(--diff-del-bg);
+  border-radius: 2px;
+  padding: 0 1px;
+}
 
 .md blockquote {
   margin: 0 0 16px;

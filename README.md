@@ -83,6 +83,12 @@ On phones (≤ 900 px) the sidebar becomes a drawer behind the ☰ button.
 
   Inside a table cell the pipe must be escaped: `![Name\|140](img/x.jpg)`.
 
+- Tracked changes: raw `<ins>added</ins>` renders green and `<del class="cut">removed</del>` renders red and struck through, in both themes.
+
+  A bare `<del>` (what `~~strike~~` produces) stays a plain strikethrough.
+
+  Marks and claude instructions work on such text like on any other.
+
 - Click or tap an image to enlarge it in a lightbox (alt text as caption).
 
   Esc, a click or a tap closes it.
