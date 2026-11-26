@@ -35,7 +35,7 @@
   const Ann = window.NotasAnn;
   if (!App || !Ann) return;
 
-  const { state, els, toast, apiPost, openFile } = App;
+  const { state, els, toast, apiPost, reloadFile } = App;
   const rail = document.getElementById('ann-rail');
 
   const st = {
@@ -1001,14 +1001,12 @@
 
   async function reload(project, relPath) {
     if (!stillOn(project, relPath)) return;
-    const keep = els.scroll.scrollTop;
-    await openFile(project, relPath, { silent: true });
-    els.scroll.scrollTop = keep;
+    await reloadFile(project, relPath);
   }
 
   // Every write ends the same way. Pre-empting the 2 s poll with the returned
-  // mtime is what stops a save from also announcing "arquivo recarregado";
-  // max() because a dep-aware mtime must never go down.
+  // mtime is what stops it from re-rendering the page a second time for our
+  // own write; max() because a dep-aware mtime must never go down.
   // Answers the server's reply, which for a new entry carries its id.
   async function commit(project, relPath, request, okMsg, opts = {}) {
     const out = await request;
@@ -1457,14 +1455,37 @@
     document.documentElement.classList.remove('ann-bar-on');
   }
 
+  // A press on the page may be the start of a drag-selection; see holdsPage.
+  let pressed = false;
+
   document.addEventListener('selectionchange', scheduleBar);
   document.addEventListener(
     'pointerdown',
     (e) => {
       pointer = e.pointerType || 'mouse';
+      pressed = els.page.contains(e.target);
     },
     true
   );
+  const release = () => {
+    pressed = false;
+  };
+  document.addEventListener('pointerup', release, true);
+  document.addEventListener('pointercancel', release, true);
+
+  /* ---------- holding the page against the autoreload ---------- */
+
+  // True while the page holds something of the reader's that a re-render would
+  // throw away: a drag-selection under way, a selection in the text (a key or
+  // the bar may be about to act on it), or a save of ours still in flight
+  // (its own reload follows). The autoreload skips its tick; the next one
+  // after this turns false brings the change in.
+  function holdsPage() {
+    if (pressed || st.saving) return true;
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || sel.isCollapsed) return false;
+    return els.page.contains(sel.getRangeAt(0).commonAncestorContainer);
+  }
 
   /* ---------- clicks ---------- */
 
@@ -1568,5 +1589,5 @@
     }
   }
 
-  window.NotasAnnUI = { onFileRendered, clear };
+  window.NotasAnnUI = { onFileRendered, clear, holdsPage };
 })();

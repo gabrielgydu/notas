@@ -88,7 +88,11 @@ On phones (≤ 900 px) the sidebar becomes a drawer behind the ☰ button.
   Esc, a click or a tap closes it.
 
   Images inside a link keep the link's behaviour.
-- Autoreload: open file re-renders ~2 s after it changes on disk.
+- Autoreload: open file re-renders in place ~2 s after it changes on disk, with no message.
+
+  The page stays on the line you were reading, even when something above it changed height; at the end of the page it follows the end, so a note written live (call notes) stays in view as it grows.
+
+  While you hold a selection in the text (or are dragging one), the reload waits; it lands on the first tick after the selection is gone.
 - PDFs are listed alongside the notes and open in a new browser tab. See below.
 - Search: `/` focuses the box, Enter searches the current project (server-side grep).
 - Dark/light: follows the OS, toggle bottom-left, persisted.

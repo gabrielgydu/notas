@@ -501,18 +501,71 @@
     state.pollTimer = null;
   }
 
-  // Autoreload: poll mtime; re-render on change, keep scroll position.
+  /* Where the reader is, in a form that survives a re-render.
+   *
+   * At the end of the page they are following it (a note being written live,
+   * call notes growing at the bottom), so the end stays in view as it grows.
+   *
+   * Anywhere else it is the first block still showing at the top of the view
+   * and how far down the view it sits. A bare scrollTop would hold only while
+   * nothing above the reader changes height, and a re-render rebuilds every
+   * image and diagram up there. A list counts item by item, so a long one
+   * still pins the reader to the line they were on. */
+  const SPOT_BLOCKS = '.md > :not(ul):not(ol), .md li';
+  const FOLLOW_SLACK = 40; // px from the end that still counts as "at the end"
+
+  function readingSpot() {
+    const s = els.scroll;
+    if (s.scrollHeight - s.clientHeight - s.scrollTop <= FOLLOW_SLACK) return { end: true };
+    const top = s.getBoundingClientRect().top;
+    const blocks = els.page.querySelectorAll(SPOT_BLOCKS);
+    for (let i = 0; i < blocks.length; i++) {
+      const r = blocks[i].getBoundingClientRect();
+      // height 0: inside the folded annotations section, or display:none
+      if (r.height && r.bottom > top) return { i, text: blocks[i].textContent, offset: r.top - top };
+    }
+    return { top: s.scrollTop };
+  }
+
+  function restoreSpot(spot) {
+    const s = els.scroll;
+    // A jump, not the stylesheet's smooth glide: the reader never left.
+    s.style.scrollBehavior = 'auto';
+    if (spot.end) {
+      s.scrollTop = s.scrollHeight;
+    } else if (spot.text !== undefined) {
+      const blocks = [...els.page.querySelectorAll(SPOT_BLOCKS)];
+      // Same position and same text is the usual case; text alone finds the
+      // block again when something above it was added or removed.
+      const el = blocks[spot.i]?.textContent === spot.text
+        ? blocks[spot.i]
+        : blocks.find((b) => b.textContent === spot.text) || blocks[spot.i];
+      if (el) s.scrollTop += el.getBoundingClientRect().top - s.getBoundingClientRect().top - spot.offset;
+    } else {
+      s.scrollTop = spot.top;
+    }
+    s.style.scrollBehavior = '';
+  }
+
+  // The open file again, under a reader who did not ask for it: no toast, no
+  // entry animation, and the page stays where they were reading.
+  async function reloadFile(project, relPath) {
+    const spot = readingSpot();
+    await openFile(project, relPath, { silent: true });
+    restoreSpot(spot);
+  }
+
+  // Autoreload: poll mtime and re-render in place on change.
   function startPolling(project, relPath) {
     stopPolling();
     state.pollTimer = setInterval(async () => {
       try {
         const { mtime } = await api('/api/stat', { project, path: relPath });
-        if (state.file && mtime > state.file.mtime) {
-          const keep = els.scroll.scrollTop;
-          await openFile(project, relPath, { silent: true });
-          els.scroll.scrollTop = keep;
-          toast('arquivo recarregado');
-        }
+        if (!state.file || mtime <= state.file.mtime) return;
+        // A selection lives in the nodes a re-render throws away. The change
+        // keeps; it lands on the first tick after the selection is gone.
+        if (window.NotasAnnUI?.holdsPage()) return;
+        await reloadFile(project, relPath);
       } catch { /* file may be temporarily gone mid-save */ }
     }, 2000);
   }
@@ -1112,7 +1165,7 @@
 
   // The seam the annotation layer (annotate.js, loaded after this file) hangs
   // off. Kept to what it actually needs — this is a bridge, not an API.
-  window.NotasApp = { state, els, toast, api, apiPost, openFile };
+  window.NotasApp = { state, els, toast, api, apiPost, openFile, reloadFile };
 
   // PWA: offline cache. Needs a secure context — active on the tailscale
   // https URL; skipped on plain http://notas/ (desktop doesn't need it).
