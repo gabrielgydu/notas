@@ -99,6 +99,13 @@ On phones (≤ 900 px) the sidebar becomes a drawer behind the ☰ button.
   The page stays on the line you were reading, even when something above it changed height; at the end of the page it follows the end, so a note written live (call notes) stays in view as it grows.
 
   While you hold a selection in the text (or are dragging one), the reload waits; it lands on the first tick after the selection is gone.
+- Task lists: click a `- [ ]` box and it is ticked in the `.md` itself (`- [x]`); click again to untick.
+
+  The box flips at once and the page redraws from disk, staying where you were reading.
+
+  If the file changed under the page and that line is no longer what you saw, nothing is written: a message says so and the page redraws.
+
+  Boxes inside an embed (mdt) and in the `~` browser cannot be clicked; on the tailnet without `NOTAS_WRITERS` a click is refused with a message.
 - PDFs are listed alongside the notes and open in a new browser tab. See below.
 - Search: `/` focuses the box, Enter searches the current project (server-side grep).
 - Dark/light: follows the OS, toggle bottom-left, persisted.
@@ -341,7 +348,7 @@ Clicking a mark always opens its popover, rail or no rail.
 
 Below that width, clicking a `claude` mark opens a popover with the instruction, an edit button and a delete button — and a lost entry, which exists only as a card, is out of reach until the window is wide enough again.
 
-Writes need a trusted caller: `/api/annotate`, `/api/annotate/delete`, `/api/annotate/color`, `/api/annotate/edit`, `/api/create` and the dictation socket `/api/dictate` accept a direct localhost request, or a tailnet request whose Tailscale login is listed in `NOTAS_WRITERS`.
+Writes need a trusted caller: `/api/annotate`, `/api/annotate/delete`, `/api/annotate/color`, `/api/annotate/edit`, `/api/task`, `/api/create` and the dictation socket `/api/dictate` accept a direct localhost request, or a tailnet request whose Tailscale login is listed in `NOTAS_WRITERS`.
 
 `tailscale serve` sets `X-Forwarded-For` on everything it proxies, which a direct localhost request never carries.
 
@@ -351,7 +358,7 @@ With `NOTAS_WRITERS` unset, the tailnet PWA stays a reader.
 
 The `~` browse pseudo-project is refused too — annotations are for files inside a declared project.
 
-Every write (`/api/annotate*`, `/api/create`) must also arrive as `application/json`, or it is refused with 415.
+Every write (`/api/annotate*`, `/api/task`, `/api/create`) must also arrive as `application/json`, or it is refused with 415.
 
 That is the guard against other websites: any page you visit can POST `text/plain` to `127.0.0.1` without asking, and before this it could append annotations to your notes.
 

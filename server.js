@@ -25,6 +25,8 @@ try {
 // The annotation grammar lives in public/ because the browser needs the very
 // same parser — see the header of that file.
 const ann = require('./public/annotations.js');
+// Same reason: the browser and the server must agree on which line a box is.
+const tasks = require('./public/tasks.js');
 
 const ROOT = __dirname;
 // Port 80 lets "http://notas/" work without a port (needs the unprivileged-port
@@ -639,6 +641,40 @@ async function handleAnnotateEdit(req, res) {
     if (out.error === 'not found') return sendJSON(res, 404, { error: 'unknown annotation' });
     if (out.error === 'empty') return sendJSON(res, 400, { error: 'instrução vazia — para remover, use apagar' });
     if (out.error === 'unterminated') return sendJSON(res, 409, { error: 'entrada sem terminador — corrija no editor' });
+
+    await writeAtomic(t.abs, out.text, t.st.mode);
+    return sendJSON(res, 200, { mtime: await writeMtime(t.project, t.rel, t.abs) });
+  });
+}
+
+/* ---------- task checkboxes ----------
+ *
+ * A click on a `- [ ]` box flips that one character on disk. The browser names
+ * the box by its line and which copy of that line it is (see public/tasks.js),
+ * plus the state it showed: if the file has moved on since the page was drawn,
+ * the write is refused and the browser redraws, rather than ticking whatever
+ * line now sits there. Raw disk bytes, as for annotations: text an embed
+ * splices in is not in this file, and the browser never offers those boxes. */
+
+async function handleTask(req, res) {
+  let body;
+  try {
+    body = await readJSON(req, res);
+  } catch (e) {
+    return sendJSON(res, e.status || 400, { error: e.message });
+  }
+  const t = await resolveWritable(body);
+  if (t.error) return sendJSON(res, t.status, { error: t.error });
+  const key = typeof body.key === 'string' ? body.key : '';
+  if (!key || key.length > 10000 || tasks.taskKey(key) !== key) return sendJSON(res, 400, { error: 'bad key' });
+  if (!Number.isInteger(body.n) || body.n < 0) return sendJSON(res, 400, { error: 'bad n' });
+  if (typeof body.checked !== 'boolean') return sendJSON(res, 400, { error: 'bad checked' });
+
+  return withFileLock(t.abs, async () => {
+    const raw = await fsp.readFile(t.abs, 'utf8');
+    const out = tasks.toggleTask(raw, key, body.n, body.checked);
+    if (out.error === 'not found') return sendJSON(res, 404, { error: 'tarefa não encontrada no arquivo' });
+    if (out.error === 'changed') return sendJSON(res, 409, { error: 'a tarefa mudou no arquivo' });
 
     await writeAtomic(t.abs, out.text, t.st.mode);
     return sendJSON(res, 200, { mtime: await writeMtime(t.project, t.rel, t.abs) });
@@ -1263,6 +1299,7 @@ const handler = async (req, res) => {
       p === '/api/annotate/delete' ||
       p === '/api/annotate/color' ||
       p === '/api/annotate/edit' ||
+      p === '/api/task' ||
       p === '/api/create'
     ) {
       // Writes need a trusted caller, see canWrite().
@@ -1275,6 +1312,7 @@ const handler = async (req, res) => {
       if (p === '/api/annotate') return await handleAnnotate(req, res);
       if (p === '/api/annotate/color') return await handleAnnotateColor(req, res);
       if (p === '/api/annotate/edit') return await handleAnnotateEdit(req, res);
+      if (p === '/api/task') return await handleTask(req, res);
       if (p === '/api/create') return await handleCreate(req, res);
       return await handleAnnotateDelete(req, res);
     }

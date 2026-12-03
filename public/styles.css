@@ -578,6 +578,7 @@ body {
   margin-right: 6px;
   transform: translateY(1px);
 }
+.md input[type='checkbox']:not(:disabled) { cursor: pointer; }
 
 .md hr {
   border: none;

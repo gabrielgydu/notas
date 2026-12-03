@@ -4,7 +4,7 @@
    Everything is network-first: on the tailnet the server is the source of
    truth, the cache only steps in when it's unreachable. */
 
-const VERSION = 'v21';
+const VERSION = 'v22';
 const SHELL_CACHE = `notas-shell-${VERSION}`;
 const DATA_CACHE = `notas-data-${VERSION}`;
 
@@ -12,6 +12,7 @@ const SHELL = [
   '/',
   '/styles.css',
   '/annotations.js',
+  '/tasks.js',
   '/app.js',
   '/dictation.js',
   '/annotate.js',

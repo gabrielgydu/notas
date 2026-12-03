@@ -151,8 +151,15 @@
   // A <style> shown in a code block is already escaped and doesn't match.
   const STYLE_BLOCK = /<style\b[^>]*>[\s\S]*?<\/style\s*>/gi;
 
+  // Answers the page's HTML and, for every task-list box in it, the key of the
+  // line it stands on (public/tasks.js). marked walks its tokens and draws its
+  // boxes in the same order, so box data-task="i" is keys[i].
   function renderMarkdown(text, project, fileDir) {
+    let box = 0;
     const renderer = {
+      checkbox(checked) {
+        return `<input type="checkbox" data-task="${box++}"${checked ? ' checked' : ''} disabled>`;
+      },
       link(href, title, body) {
         if (href && !isExternal(href)) {
           const resolved = resolveRel(fileDir, decodeURI(href));
@@ -177,8 +184,59 @@
       },
     };
     marked.use({ renderer });
-    return marked.parse(text).replace(STYLE_BLOCK, '');
+    const tokens = marked.lexer(text);
+    const keys = [];
+    marked.walkTokens(tokens, (t) => {
+      if (t.type === 'list_item' && t.task) keys.push(NotasTasks.taskKey(t.raw.split('\n')[0]));
+    });
+    return { html: marked.parser(tokens).replace(STYLE_BLOCK, ''), keys };
   }
+
+  /* ---------- task checkboxes ----------
+   *
+   * A box is named by its line's key and by which copy of that line it is, the
+   * way the server finds it on disk. Text a live embed spliced in is not on
+   * this file's disk, so its boxes neither count nor toggle. A frozen embed is
+   * on disk but is a copy kept as sent, so its boxes count and stay shut. */
+
+  function wireTasks(md, keys, project) {
+    const seen = new Map();
+    for (const box of md.querySelectorAll('input[data-task]')) {
+      const key = keys[Number(box.dataset.task)];
+      if (!key || box.closest('.mdt-embed:not(.mdt-frozen)')) continue;
+      const n = seen.get(key) || 0;
+      seen.set(key, n + 1);
+      if (box.closest('.mdt-embed') || project === '~') continue;
+      box.dataset.key = key;
+      box.dataset.n = n;
+      box.disabled = false;
+    }
+  }
+
+  // The box flips at once; the page is then redrawn from disk, like after an
+  // annotation, so a change someone else made meanwhile shows up too. A refused
+  // write puts the box back and says why.
+  els.page.addEventListener('change', async (e) => {
+    const box = e.target;
+    if (!box.matches('input[data-key]') || !state.file) return;
+    const project = state.current;
+    const relPath = state.file.path;
+    const was = !box.checked;
+    box.disabled = true;
+    try {
+      const out = await apiPost('/api/task', {
+        project, path: relPath, key: box.dataset.key, n: Number(box.dataset.n), checked: was,
+      });
+      if (state.current === project && state.file?.path === relPath) {
+        state.file.mtime = Math.max(state.file.mtime, out.mtime);
+      }
+    } catch (err) {
+      box.checked = was;
+      toast(err.message);
+    }
+    box.disabled = false;
+    if (state.current === project && state.file?.path === relPath) await reloadFile(project, relPath);
+  });
 
   /* ---------- image lightbox ---------- */
 
@@ -579,10 +637,12 @@
 
     const dir = relPath.includes('/') ? relPath.slice(0, relPath.lastIndexOf('/')) : '';
     const { fm, body } = splitFrontmatter(data.content);
-    els.page.innerHTML =
-      (fm ? frontmatterHTML(fm) : '') + `<div class="md">${renderMarkdown(body, project, dir)}</div>`;
+    const { html, keys } = renderMarkdown(body, project, dir);
+    els.page.innerHTML = (fm ? frontmatterHTML(fm) : '') + `<div class="md">${html}</div>`;
 
-    markTransclusions(els.page.querySelector('.md') || els.page, project);
+    const md = els.page.querySelector('.md');
+    markTransclusions(md, project);
+    wireTasks(md, keys, project);
     highlightCode(els.page);
     renderMermaid(els.page);
     buildToc();
