@@ -144,7 +144,11 @@
     },
   };
 
-  marked.use({ gfm: true, extensions: [wikilinkExt] });
+  // Every render builds its own marked instance from this. marked.use() on the
+  // shared one would wrap the previous renderer instead of replacing it, so a
+  // long-lived tab piles up one layer per render until a link that falls
+  // through to the default (an external one) overflows the stack.
+  const MARKED_BASE = { gfm: true, extensions: [wikilinkExt] };
 
   // Notes made for the printer carry their own <style> (near-black ink, tight
   // margins). In the page it would restyle Notas itself, so it is dropped.
@@ -183,13 +187,13 @@
         return `<img${hint ? ' class="sized"' : ''} src="${esc(src)}" alt="${esc(alt || '')}"${title ? ` title="${esc(title)}"` : ''}${size} loading="lazy">`;
       },
     };
-    marked.use({ renderer });
-    const tokens = marked.lexer(text);
+    const md = new marked.Marked(MARKED_BASE, { renderer });
+    const tokens = md.lexer(text);
     const keys = [];
-    marked.walkTokens(tokens, (t) => {
+    md.walkTokens(tokens, (t) => {
       if (t.type === 'list_item' && t.task) keys.push(NotasTasks.taskKey(t.raw.split('\n')[0]));
     });
-    return { html: marked.parser(tokens).replace(STYLE_BLOCK, ''), keys };
+    return { html: md.parser(tokens).replace(STYLE_BLOCK, ''), keys };
   }
 
   /* ---------- task checkboxes ----------
