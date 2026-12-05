@@ -469,7 +469,19 @@ While it is open the 2 s autoreload waits, the way it waits for a selection, so 
 
 A double-click still selects a filename, a selection over a reference can still be annotated, and a click on a highlighted reference opens the highlight's popover: none of them opens the code popup.
 
-The open button at the right of the header is not active yet.
+### Opening the file
+
+The button at the right of the popup's header (a box with an arrow leaving it) opens the file in nvim, in a new `st` window, at the line.
+
+A pinned line is first mapped to today's file through `git diff -U0 <pin>`: a line that only moved lands on its own text, and one that changed lands where the change starts, with a toast saying so (`a linha 206 mudou desde o pin; aberto na 210`).
+
+A file renamed or deleted since the pin is not opened; the button is greyed out in its popup.
+
+Otherwise the open is silent: the new window is the answer.
+
+Two opens of the same file are two nvims, and the second shows nvim's swap-file prompt.
+
+The editor runs through `systemd-run --user` in its own unit, so restarting Notas does not close it.
 
 All of this happens only on `http://notas`, `127.0.0.1` and `localhost`; on the phone references stay plain code.
 
@@ -544,12 +556,17 @@ A note without pins reads today's files.
 
 ### Endpoints
 
-Three JSON POSTs, for this PC only:
+Four JSON POSTs, for this PC only:
 
 - `POST /api/code/resolve` with `{ project, path, refs: [{ i, text, pin }] }` answers each reference's `status` (`ok`, `ambiguous`, `none`), and for `ok` its `repo`, `path`, `line`, `end`, the commit it is read at (`sha`, null for today) and any `notice`.
 
   The browser sends what it found in the page; the server never reads the note.
 - `POST /api/code/snippet` with `{ project, path, ref, pin }` answers the lines around the reference (6 before, 6 after; a range up to 40 lines whole, longer ones cut; the first 20 lines when there is no line), and for a pinned reference whether those lines changed since the pin (`changed`) and whether the file is gone today (`gone`).
+- `POST /api/code/open` with `{ project, path, ref, pin }` resolves the reference again, maps a pinned line to today's file, and runs the open command; it answers `{ line, changed, from }` (`from`: the line as the note wrote it, when it was mapped).
+
+  It takes a reference, never a path, so it can only open a file the resolver finds.
+
+  A file moved or deleted since the pin answers 409; a command that fails answers 500 with the last line it wrote to stderr.
 
 They refuse anything but a direct request (no `X-Forwarded-For`, a loopback address), whatever `NOTAS_WRITERS` says, and anything that is not `application/json`, so no other website can send them.
 
@@ -590,6 +607,11 @@ Env vars:
 - `NOTAS_PROJECTS` (default `projects.json` next to `server.js`; the projects file. Unlike the default, a file named here never falls back to the example).
 - `NOTAS_BROWSE_ROOT` (default the home folder; the root of `~`).
 - `NOTAS_CODEROOTS` (default `coderoots.json` next to `server.js`; which repositories notes may cite).
+- `NOTAS_OPEN_CMD` (what the open button runs; default `systemd-run --user --collect --quiet -- /usr/local/bin/st -e zsh -lc 'exec nvim "+$1" -- "$2"' notas {line} {file}`).
+
+  The template is split into arguments the way a shell would, quotes included, and `{line}` and `{file}` are filled in after, so a path is always one argument and no shell reads it.
+
+  The default goes through `systemd-run` so the editor is not in `notas.service`'s control group, and through `zsh -l` so nvim gets the `PATH` from `~/.zprofile`.
 
 Only `.md`/`.markdown` and `.pdf` files are listed. Hidden dirs, `node_modules`, `.git`,
 `.obsidian`, `.sync`, `.claude` are skipped. Path traversal outside project

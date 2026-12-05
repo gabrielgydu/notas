@@ -22,7 +22,7 @@
   const Refs = window.NotasCodeRefs;
   if (!App || !Refs) return;
 
-  const { els, apiPost } = App;
+  const { els, apiPost, toast } = App;
 
   const LOCAL = ['notas', '127.0.0.1', 'localhost'].includes(location.hostname);
   // Subtrees a reference is never looked for in.
@@ -53,6 +53,7 @@
     hoverTimer: null,
     leaveTimer: null,
     muted: null, // a <code> pressed on: no popup until the pointer leaves it
+    opening: false, // an open request is on its way
   };
 
   const esc = (s) =>
@@ -138,7 +139,7 @@
       '<div class="code-pop-head">' +
       '<span class="code-pop-title"></span>' +
       '<span class="code-pop-at"></span>' +
-      `<button type="button" class="code-pop-open" title="abrir no nvim" aria-label="abrir no nvim" disabled>${OPEN_ICON}</button>` +
+      `<button type="button" class="code-pop-open" title="abrir no nvim" aria-label="abrir no nvim">${OPEN_ICON}</button>` +
       '</div>' +
       '<div class="code-pop-note" hidden></div>' +
       '<div class="code-pop-body"></div>';
@@ -149,6 +150,7 @@
       note: st.pop.querySelector('.code-pop-note'),
       body: st.pop.querySelector('.code-pop-body'),
     };
+    st.ui.open.addEventListener('click', openInEditor);
     st.pop.addEventListener('pointerenter', () => clearTimeout(st.leaveTimer));
     st.pop.addEventListener('pointerleave', scheduleClose);
     document.body.append(st.pop);
@@ -260,6 +262,31 @@
     return p;
   }
 
+  // The open button: nvim at the line, mapped from the pin to today's file.
+  // Quiet when it simply opens; a toast for an error, or a line that changed.
+  async function openInEditor() {
+    const info = st.popFor && st.refs.get(st.popFor);
+    if (!info || st.opening) return;
+    st.opening = true;
+    st.ui.open.classList.add('busy');
+    try {
+      const r = await apiPost('/api/code/open', { project: st.project, path: st.path, ref: info.text, pin: info.pin });
+      if (r.changed) toast(`a linha ${r.from} mudou desde o pin; aberto na ${r.line}`);
+    } catch (e) {
+      toast(e.message || 'não abriu');
+    } finally {
+      st.opening = false;
+      st.ui.open.classList.remove('busy');
+    }
+  }
+
+  // A file moved or deleted since the pin cannot be opened.
+  function setOpenable(data) {
+    const gone = Boolean(data && data.gone);
+    st.ui.open.disabled = gone;
+    st.ui.open.title = gone ? 'movido ou apagado desde o pin' : 'abrir no nvim';
+  }
+
   async function openPop(el) {
     const info = st.refs.get(el);
     if (!info || !el.isConnected) return;
@@ -268,6 +295,7 @@
     st.popFor = el;
     fillHead(info);
     setNotes([]);
+    setOpenable(null);
     st.ui.body.innerHTML = '<div class="code-pop-msg">carregando…</div>';
     place(el);
     let data;
@@ -281,6 +309,7 @@
     }
     if (st.popFor !== el) return;
     setNotes(notes(info, data));
+    setOpenable(data);
     st.ui.body.innerHTML = linesHTML(data);
     place(el);
     // A long range or a reference deep in a big window: start at its first line.

@@ -28,7 +28,7 @@ const ann = require('./public/annotations.js');
 // Same reason: the browser and the server must agree on which line a box is.
 const tasks = require('./public/tasks.js');
 // Code references in notes: which file a `path.ts:206` names, and its lines.
-const { createCode } = require('./code.js');
+const { createCode, openCommand, launch } = require('./code.js');
 
 const ROOT = __dirname;
 // Port 80 lets "http://notas/" work without a port (needs the unprivileged-port
@@ -868,6 +868,10 @@ async function codeNote(req, body) {
   }
 }
 
+// What opens a file at a line: nvim in a new st window, or NOTAS_OPEN_CMD.
+const OPEN = openCommand(process.env.NOTAS_OPEN_CMD);
+if (OPEN.error) console.warn(`[notas] ${OPEN.error}; the open button will answer with it`);
+
 async function handleCode(req, res, p) {
   let body;
   try {
@@ -875,7 +879,9 @@ async function handleCode(req, res, p) {
   } catch (e) {
     return sendJSON(res, e.status || 400, { error: e.message });
   }
-  if (p !== '/api/code/resolve' && p !== '/api/code/snippet') return sendJSON(res, 404, { error: 'not found' });
+  if (p !== '/api/code/resolve' && p !== '/api/code/snippet' && p !== '/api/code/open') {
+    return sendJSON(res, 404, { error: 'not found' });
+  }
   const note = await codeNote(req, body);
   if (note.error) return sendJSON(res, note.status, { error: note.error });
 
@@ -888,8 +894,18 @@ async function handleCode(req, res, p) {
     return sendJSON(res, 200, { results: await code.resolveAll(note.real, refs) });
   }
   if (!codeText(body.ref) || !codePin(body.pin)) return sendJSON(res, 400, { error: 'bad ref' });
-  const out = await code.snippet(note.real, body.ref, body.pin || '');
-  return sendJSON(res, out.status, out.body || { error: out.error });
+  if (p === '/api/code/snippet') {
+    const out = await code.snippet(note.real, body.ref, body.pin || '');
+    return sendJSON(res, out.status, out.body || { error: out.error });
+  }
+
+  // Open: a reference, never a path, so only a file the resolver finds.
+  const at = await code.locate(note.real, body.ref, body.pin || '');
+  if (at.status !== 200) return sendJSON(res, at.status, { error: at.error });
+  if (OPEN.error) return sendJSON(res, 500, { error: OPEN.error });
+  const run = await launch(OPEN.argv, { line: at.line, file: at.file });
+  if (!run.ok) return sendJSON(res, 500, { error: `não abriu: ${run.error}` });
+  return sendJSON(res, 200, { line: at.line, changed: at.changed, from: at.from });
 }
 
 /* ---------- dictation ----------

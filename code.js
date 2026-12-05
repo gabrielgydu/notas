@@ -22,7 +22,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { execFile } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const CodeRefs = require('./public/coderefs.js');
 
 const MAX_FILE = 5 * 1024 * 1024; // bigger files are refused
@@ -35,6 +35,7 @@ const TODAY_TTL = 5000; // ms a working-tree listing is reused
 const TREES = 4; // commit listings kept (one can run to megabytes)
 const REPOS_TTL = 10000; // ms before `dir/*` is listed again
 const MISS_TTL = 30000; // ms before an unknown sha is asked about again
+const OPEN_WAIT = 5000; // ms an open command may run before it counts as started
 
 const expandHome = (p) => (p === '~' || p.startsWith('~/') ? path.join(os.homedir(), p.slice(1)) : p);
 const within = (root, abs) => abs === root || abs.startsWith(root + path.sep);
@@ -348,6 +349,18 @@ async function todayFile(repo, file) {
   return { abs, size: st.size };
 }
 
+// The first bytes of a file, to tell text from binary.
+async function headOf(abs) {
+  const fh = await fsp.open(abs, 'r');
+  try {
+    const buf = Buffer.alloc(SNIFF);
+    const { bytesRead } = await fh.read(buf, 0, SNIFF, 0);
+    return buf.subarray(0, bytesRead);
+  } finally {
+    await fh.close();
+  }
+}
+
 const READ_ERRORS = {
   binary: 'arquivo binário',
   'too-big': 'arquivo grande demais (máx. 5 MB)',
@@ -517,7 +530,133 @@ function createCode({ file, log = (m) => console.warn(`[notas] ${m}`) } = {}) {
     return { status: 200, body: out };
   }
 
-  return { resolveAll, snippet, resolveSafe, entryFor: roots.entryFor, sincePin, git: g };
+  // Where a reference is today, to open it: the file on disk (after
+  // symlinks, inside its repository) and the line, mapped from the pin.
+  //   line    — the line to open (1 for a reference without one)
+  //   changed — the pinned line itself changed since the pin
+  //   from    — the line as the note wrote it, when it was mapped from a pin
+  async function locate(noteReal, text, pin) {
+    const r = await resolveSafe(roots.entryFor(noteReal), text, pin);
+    if (r.status !== 'ok') return { status: 404, error: r.status === 'ambiguous' ? 'referência ambígua' : 'referência não encontrada' };
+    let line = r.line || 1;
+    let changed = false;
+    if (r.sha) {
+      const since = await sincePin(r, []);
+      if (since.gone) return { status: 409, error: 'movido ou apagado desde o pin' };
+      if (r.line) ({ line, changed } = mapLine(since.hunks, r.line));
+    }
+    const disk = await todayFile(r._repo, r.path);
+    if (disk.error) return { status: 422, error: READ_ERRORS[disk.error] };
+    if ((await headOf(disk.abs)).includes(0)) return { status: 422, error: READ_ERRORS.binary };
+    return { status: 200, file: disk.abs, line, changed, from: r.sha && r.line ? r.line : null };
+  }
+
+  return { resolveAll, snippet, locate, resolveSafe, entryFor: roots.entryFor, sincePin, git: g };
 }
 
-module.exports = { createCode, parseHunks, mapLine, parseListing };
+/* ---------- opening a file ----------
+ *
+ * The command is a template: split into arguments first, the placeholders
+ * {line} and {file} filled after, so a path with a space stays one argument
+ * and no shell ever reads the path. The default runs nvim in a new st window
+ * through systemd-run, which puts it in its own unit: started directly it
+ * would sit in notas.service's control group, and KillMode=control-group
+ * would close it at every restart. zsh -l gives nvim the PATH from
+ * ~/.zprofile; the file and line reach it as positional arguments, never
+ * inside the script text. NOTAS_OPEN_CMD replaces it. */
+
+const OPEN_CMD = `systemd-run --user --collect --quiet -- /usr/local/bin/st -e zsh -lc 'exec nvim "+$1" -- "$2"' notas {line} {file}`;
+
+// Shell-like splitting, without a shell: blanks separate; '…' is literal;
+// "…" takes \" and \\ as escapes; a backslash elsewhere escapes the next
+// character. Throws on an unclosed quote.
+function splitArgs(text) {
+  const out = [];
+  let cur = '';
+  let has = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (/\s/.test(ch)) {
+      if (has) out.push(cur);
+      cur = '';
+      has = false;
+      continue;
+    }
+    has = true;
+    if (ch === "'") {
+      const j = text.indexOf("'", i + 1);
+      if (j < 0) throw new Error('aspas sem fechar');
+      cur += text.slice(i + 1, j);
+      i = j;
+    } else if (ch === '"') {
+      let j = i + 1;
+      for (; j < text.length && text[j] !== '"'; j++) {
+        if (text[j] === '\\' && (text[j + 1] === '"' || text[j + 1] === '\\')) j++;
+        cur += text[j];
+      }
+      if (j >= text.length) throw new Error('aspas sem fechar');
+      i = j;
+    } else if (ch === '\\' && i + 1 < text.length) {
+      cur += text[++i];
+    } else {
+      cur += ch;
+    }
+  }
+  if (has) out.push(cur);
+  return out;
+}
+
+// `{ argv }` for a template, or `{ error }` when it cannot be used.
+function openCommand(template) {
+  let argv;
+  try {
+    argv = splitArgs(template || OPEN_CMD);
+  } catch (e) {
+    return { error: `NOTAS_OPEN_CMD inválido: ${e.message}` };
+  }
+  if (!argv.length) return { error: 'NOTAS_OPEN_CMD vazio' };
+  return { argv };
+}
+
+// One pass, so a path that contains "{line}" stays as it is.
+const fillArgs = (argv, vals) => argv.map((a) => a.replace(/\{(line|file)\}/g, (_, k) => String(vals[k])));
+
+// Runs the command; `{ ok: true }` once it exits 0, or once it has run for
+// `wait` ms (an editor started directly, not through systemd-run), else
+// `{ ok: false, error }` with the last line it wrote to stderr.
+function launch(argv, vals, { wait = OPEN_WAIT } = {}) {
+  const args = fillArgs(argv, vals);
+  return new Promise((resolve) => {
+    let err = '';
+    let timer = null;
+    let done = false;
+    const finish = (r) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(r);
+    };
+    let child;
+    try {
+      child = spawn(args[0], args.slice(1), { stdio: ['ignore', 'ignore', 'pipe'] });
+    } catch (e) {
+      return finish({ ok: false, error: e.message });
+    }
+    // Without this listener a missing binary would end Notas.
+    child.on('error', (e) => finish({ ok: false, error: e.code === 'ENOENT' ? `comando não encontrado: ${args[0]}` : e.message }));
+    child.stderr.on('data', (d) => {
+      if (err.length < 4000) err += d;
+    });
+    child.on('close', (code, signal) => {
+      if (code === 0) return finish({ ok: true });
+      const last = err.trim().split('\n').pop();
+      finish({ ok: false, error: last || `saiu com ${code === null ? signal : code}` });
+    });
+    timer = setTimeout(() => {
+      child.unref();
+      finish({ ok: true });
+    }, wait);
+  });
+}
+
+module.exports = { createCode, parseHunks, mapLine, parseListing, OPEN_CMD, splitArgs, openCommand, fillArgs, launch };
