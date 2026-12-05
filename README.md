@@ -68,6 +68,26 @@ cached. To force-refresh the shell after big changes, bump `VERSION` in
 
 On phones (≤ 900 px) the sidebar becomes a drawer behind the ☰ button.
 
+## Who may read what
+
+Every request must name notas in its `Host`: `notas`, `127.0.0.1`, `localhost` (any port), or a name in `NOTAS_ORIGINS`.
+
+Anything else gets a 403, the dictation socket included.
+
+A website that rebinds its own name to 127.0.0.1 would otherwise be same-origin with Notas, and pass every other check; its `Host` still carries its own name.
+
+`tailscale serve` forwards the tailnet name, so that name must be in `NOTAS_ORIGINS` (it already is, for dictation).
+
+`~` (the whole home folder) answers only this PC: a request without `X-Forwarded-For` that comes from a loopback address.
+
+Through the tailnet it is an unknown project, and `/api/projects` lists it (as `{ "name": "~", "browse": true }`) only where it can be opened, so the phone shows no `~` pill.
+
+A named project never serves a hidden path (`.git`, `.env`, `.obsidian/…`): `/api/ls`, `/api/file`, `/api/stat` and `/api/raw` answer 403 `caminho oculto`.
+
+Its listings already hid them, and no note links into one.
+
+`~` keeps hidden paths for this PC, because `notas-open` links into `~/.claude/skills/…`, `~/.cache/…` and `~/.local/state/…`.
+
 ## Features
 
 - **Recentes** (landing view): files changed in the last 7 days across all projects,
@@ -435,6 +455,8 @@ Env vars:
 - `NOTAS_STT_BIN` (default `~/.local/bin/stt`; the stt command dictation runs).
 - `NOTAS_ORIGINS` (comma-separated extra origins allowed to open the dictation socket, e.g. the tailnet URL `https://<machine>.<tailnet>.ts.net:8443`).
 - `NOTAS_DICTATE_IDLE_MS` (default 30000; how long a dictation session may go without audio before it is ended).
+- `NOTAS_PROJECTS` (default `projects.json` next to `server.js`; the projects file. Unlike the default, a file named here never falls back to the example).
+- `NOTAS_BROWSE_ROOT` (default the home folder; the root of `~`).
 
 Only `.md`/`.markdown` and `.pdf` files are listed. Hidden dirs, `node_modules`, `.git`,
 `.obsidian`, `.sync`, `.claude` are skipped. Path traversal outside project
@@ -443,10 +465,14 @@ roots is blocked server-side.
 ## Tests
 
 ```sh
-node --test      # or: npm test
+npm test         # node --test test/*.test.js
 ```
 
-They start notas on free ports and drive `/api/dictate` with Node's own WebSocket client, through the real `stt` and its fake provider: no network, no key, never the real config.
+Every server a test starts runs on scratch data made by the test (`test/support.js`): its own projects file and its own `~` root, through `NOTAS_PROJECTS` and `NOTAS_BROWSE_ROOT`.
+
+None of them ever reads the notes this server serves day to day.
+
+The dictation tests start notas on free ports and drive `/api/dictate` with Node's own WebSocket client, through the real `stt` and its fake provider: no network, no key, never the real config.
 
 A generated stand-in for stt covers what the fake provider cannot show, such as the exact bytes stt received or an stt that ignores SIGTERM.
 

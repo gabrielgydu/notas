@@ -10,7 +10,6 @@
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -18,8 +17,9 @@ const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const support = require('./support.js');
 
-const ROOT = path.join(__dirname, '..');
+const { sleep, until, stopServer } = support;
 const STT = process.env.NOTAS_TEST_STT || path.join(os.homedir(), 'development', 'stt', 'bin', 'stt');
 const IDLE_MS = 1500; // the stand-in server's idle timeout
 
@@ -62,58 +62,15 @@ if (mode === 'no-read') {
 
 /* ---------- helpers ---------- */
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function until(cond, ms, what) {
-  const end = Date.now() + ms;
-  for (;;) {
-    const v = cond();
-    if (v) return v;
-    if (Date.now() > end) throw new Error(`timed out waiting for ${typeof what === 'function' ? what() : what}`);
-    await sleep(10);
-  }
-}
-
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const s = net.createServer();
-    s.once('error', reject);
-    s.listen(0, '127.0.0.1', () => {
-      const { port } = s.address();
-      s.close(() => resolve(port));
-    });
+// Every server here runs on scratch data (support.js); only stt is real.
+const startServer = (env) =>
+  support.startServer({
+    NOTAS_WRITERS: 'writer@example.com',
+    NOTAS_ORIGINS: 'https://extra.example',
+    NOTAS_DICTATE_IDLE_MS: '',
+    STT_CONFIG: sttConfig,
+    ...env,
   });
-}
-
-async function startServer(env) {
-  const port = await freePort();
-  const proc = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
-    cwd: ROOT,
-    env: {
-      ...process.env,
-      NOTAS_PORTS: String(port),
-      NOTAS_HOST: '127.0.0.1',
-      NOTAS_WRITERS: 'writer@example.com',
-      NOTAS_ORIGINS: 'https://extra.example',
-      NOTAS_DICTATE_IDLE_MS: '',
-      STT_CONFIG: sttConfig,
-      ...env,
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let log = '';
-  proc.stdout.on('data', (d) => (log += d));
-  proc.stderr.on('data', (d) => (log += d));
-  await until(() => log.includes(`http://127.0.0.1:${port}`) || proc.exitCode !== null, 5000, 'notas to start');
-  assert.equal(proc.exitCode, null, `notas did not start:\n${log}`);
-  return { port, proc, log: () => log };
-}
-
-async function stopServer(s) {
-  if (!s || s.proc.exitCode !== null) return;
-  s.proc.kill('SIGTERM');
-  await once(s.proc, 'exit');
-}
 
 // Live processes whose parent is `pid`. The fields after comm's last ')' are
 // fixed: state, then ppid.

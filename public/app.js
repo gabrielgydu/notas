@@ -862,13 +862,12 @@
   /* ---------- sidebar ---------- */
 
   function renderProjects() {
-    const pills = state.projects.map(
-      (p) =>
-        `<button class="project-pill${p.name === state.current ? ' active' : ''}" data-project="${esc(p.name)}">${esc(p.name)}</button>`
-    );
-    // "~" — browse the whole home dir (lazy)
-    pills.push(
-      `<button class="project-pill${state.current === '~' ? ' active' : ''}" data-project="~" title="navegar no sistema (home)">~</button>`
+    // "~" (the whole home dir, lazy) comes last, and only when the server lists
+    // it: it answers to this PC alone, not through the tailnet.
+    const pills = state.projects.map((p) =>
+      p.browse
+        ? `<button class="project-pill${state.current === p.name ? ' active' : ''}" data-project="${esc(p.name)}" title="navegar no sistema (home)">${esc(p.name)}</button>`
+        : `<button class="project-pill${p.name === state.current ? ' active' : ''}" data-project="${esc(p.name)}">${esc(p.name)}</button>`
     );
     els.projects.innerHTML = pills.join('');
   }
@@ -1033,8 +1032,7 @@
     }
   }
 
-  const getProjectByName = (n) =>
-    n === '~' ? { name: '~' } : state.projects.find((p) => p.name === n);
+  const getProjectByName = (n) => state.projects.find((p) => p.name === n);
 
   /* ---------- events ---------- */
 
@@ -1242,7 +1240,7 @@
     state.projects = await api('/api/projects');
     const saved = localStorage.getItem('notas-project');
     state.current =
-      (saved && (saved === '~' || state.projects.some((p) => p.name === saved)) && saved) ||
+      (saved && getProjectByName(saved) && saved) ||
       state.projects[0]?.name ||
       null;
     renderProjects();

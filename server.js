@@ -77,11 +77,23 @@ function expandHome(p) {
   return p.startsWith('~') ? path.join(os.homedir(), p.slice(1)) : p;
 }
 
+// NOTAS_PROJECTS and NOTAS_BROWSE_ROOT point the server at other data: the
+// tests run against scratch folders, never against the notes this server
+// serves day to day. A fake HOME would not do, since it also moves mdt and stt.
+const PROJECTS_FILE = process.env.NOTAS_PROJECTS
+  ? path.resolve(expandHome(process.env.NOTAS_PROJECTS))
+  : path.join(ROOT, 'projects.json');
+
 function loadProjects() {
   // projects.json is personal config and is not tracked; a fresh clone falls
-  // back to the committed example so the server still boots.
-  let file = path.join(ROOT, 'projects.json');
+  // back to the committed example so the server still boots. A file named by
+  // NOTAS_PROJECTS never does: the example points at real notes.
+  let file = PROJECTS_FILE;
   if (!fs.existsSync(file)) {
+    if (process.env.NOTAS_PROJECTS) {
+      console.warn(`[notas] no projects file at ${file}`);
+      return [];
+    }
     const example = path.join(ROOT, 'projects.example.json');
     if (!fs.existsSync(example)) {
       console.warn('[notas] no projects.json — copy projects.example.json and edit it');
@@ -105,7 +117,7 @@ function loadProjects() {
 
 let PROJECTS = loadProjects();
 // Reload projects.json on change so edits apply without restart.
-fs.watchFile(path.join(ROOT, 'projects.json'), { interval: 2000 }, () => {
+fs.watchFile(PROJECTS_FILE, { interval: 2000 }, () => {
   try {
     PROJECTS = loadProjects();
     console.log('[notas] projects.json reloaded');
@@ -116,7 +128,12 @@ fs.watchFile(path.join(ROOT, 'projects.json'), { interval: 2000 }, () => {
 
 // "~" is a built-in pseudo-project: browse the whole home dir (lazy listing,
 // excluded from recents/search since walking all of $HOME would be huge).
-const BROWSE = { name: '~', root: os.homedir(), browse: true };
+// Only this PC gets it, see projectFor().
+const BROWSE = {
+  name: '~',
+  root: path.resolve(expandHome(process.env.NOTAS_BROWSE_ROOT || os.homedir())),
+  browse: true,
+};
 
 function getProject(name) {
   if (name === BROWSE.name) return BROWSE;
@@ -368,6 +385,73 @@ function sendJSON(res, status, data) {
   res.end(body);
 }
 
+/* ---------- who may ask ----------
+ *
+ * Every request must name notas in its Host. A website that rebinds its own
+ * name to 127.0.0.1 is same-origin with whatever answers there: it can send
+ * JSON without a preflight and carries no X-Forwarded-For, so it would pass
+ * every other gate. Its Host still says its own name.
+ *
+ * The names are those of ORIGINS: notas itself, the loopback names, and
+ * whatever NOTAS_ORIGINS adds (the tailnet name `tailscale serve` forwards). */
+
+const ORIGINS = new Set(
+  [
+    'http://notas',
+    'http://127.0.0.1',
+    'http://127.0.0.1:7777',
+    'http://localhost',
+    'http://localhost:7777',
+    ...(process.env.NOTAS_ORIGINS || '').split(','),
+  ]
+    .map((s) => s.trim().toLowerCase().replace(/\/+$/, ''))
+    .filter(Boolean)
+);
+
+const HOSTNAMES = new Set(
+  [...ORIGINS]
+    .map((o) => {
+      try {
+        return new URL(o).hostname;
+      } catch {
+        return '';
+      }
+    })
+    .filter(Boolean)
+);
+
+// The Host header's name, port stripped; null for anything malformed. Parsed
+// by hand: `new URL()` on a Host like `[` throws.
+function hostnameOf(host) {
+  const m = /^(\[[0-9a-f:.]+\]|[^:[\]/\s]+)(?::\d*)?$/.exec(String(host || '').trim().toLowerCase());
+  return m ? m[1] : null;
+}
+
+const hostAllowed = (req) => HOSTNAMES.has(hostnameOf(req.headers.host));
+
+// `tailscale serve` sets X-Forwarded-For on everything it proxies; a direct
+// localhost request never carries one.
+const isProxied = (req) => Boolean(req.headers['x-forwarded-for']);
+
+// Direct means this PC: not through the proxy, and from a loopback address,
+// so NOTAS_HOST=0.0.0.0 does not make a LAN client look direct.
+const LOOPBACK = /^(?:127\.\d{1,3}\.\d{1,3}\.\d{1,3}|::1|::ffff:127\.\d{1,3}\.\d{1,3}\.\d{1,3})$/;
+const isDirect = (req) => !isProxied(req) && LOOPBACK.test(req.socket.remoteAddress || '');
+
+// The project a read names. "~" is the whole home folder, and exists only for
+// a direct request: from the tailnet it is an unknown project.
+function projectFor(req, name) {
+  const project = getProject(name);
+  if (project && project.browse && !isDirect(req)) return null;
+  return project;
+}
+
+// A named project never serves a hidden path (.git, .env, .obsidian…): its
+// listings hide them and no note links into one. "~" keeps them, for this PC
+// only, because notas-open links into ~/.claude, ~/.cache and ~/.local.
+const hiddenIn = (project, abs) =>
+  !project.browse && path.relative(project.root, abs).split(path.sep).some((seg) => seg.startsWith('.'));
+
 /* ---------- writes (annotations) ----------
  *
  * A write needs a trusted caller: a direct localhost request, or a tailnet
@@ -382,7 +466,6 @@ const WRITERS = new Set(
   (process.env.NOTAS_WRITERS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
 );
 
-const isProxied = (req) => Boolean(req.headers['x-forwarded-for']);
 const canWrite = (req) =>
   !isProxied(req) || WRITERS.has(String(req.headers['tailscale-user-login'] || '').toLowerCase());
 
@@ -772,36 +855,8 @@ const STDIN_BACKLOG = 10 * 16000 * 2;
  * open in the browser could connect to ws://127.0.0.1/api/dictate (canWrite
  * passes every direct localhost request), stream audio through the paid
  * provider and read the transcript back. A missing Origin is a non-browser
- * local client. */
-const DICTATE_ORIGINS = new Set(
-  [
-    'http://notas',
-    'http://127.0.0.1',
-    'http://127.0.0.1:7777',
-    'http://localhost',
-    'http://localhost:7777',
-    ...(process.env.NOTAS_ORIGINS || '').split(','),
-  ]
-    .map((s) => s.trim().toLowerCase().replace(/\/+$/, ''))
-    .filter(Boolean)
-);
-
-// The names those origins carry. Only on one of them may an Origin pass by
-// matching the request's own Host (notas on another port): after DNS
-// rebinding, a hostile page's name points at 127.0.0.1 and its Host and
-// Origin agree.
-const DICTATE_HOSTNAMES = new Set(
-  [...DICTATE_ORIGINS]
-    .map((o) => {
-      try {
-        return new URL(o).hostname;
-      } catch {
-        return '';
-      }
-    })
-    .filter(Boolean)
-);
-
+ * local client. Only on one of HOSTNAMES may an Origin pass by matching the
+ * request's own Host (notas on another port). */
 function originAllowed(req) {
   const origin = req.headers.origin;
   if (origin === undefined) return true;
@@ -811,8 +866,8 @@ function originAllowed(req) {
   } catch {
     return false; // "null" (sandboxed frames, file://) and garbage
   }
-  if (DICTATE_HOSTNAMES.has(url.hostname) && url.host === String(req.headers.host || '').toLowerCase()) return true;
-  return DICTATE_ORIGINS.has(origin.toLowerCase());
+  if (HOSTNAMES.has(url.hostname) && url.host === String(req.headers.host || '').toLowerCase()) return true;
+  return ORIGINS.has(origin.toLowerCase());
 }
 
 /* RFC 6455, only the subset dictation needs. Node ships a WebSocket client but
@@ -921,7 +976,8 @@ function refuseUpgrade(socket, status, error) {
 function onUpgrade(req, socket, head) {
   socket.on('error', () => { /* a reset ends in 'close', which cleans up */ });
   try {
-    const p = new URL(req.url, 'http://localhost').pathname;
+    if (!hostAllowed(req)) return refuseUpgrade(socket, 403, 'host não permitido');
+    const p = new URL(req.url, 'http://notas').pathname;
     if (p !== '/api/dictate') return refuseUpgrade(socket, 404, 'not found');
     // Same gate as the writes: dictation spends money and returns text.
     if (!canWrite(req)) return refuseUpgrade(socket, 403, 'sem permissão de escrita pela tailnet (NOTAS_WRITERS)');
@@ -1210,35 +1266,48 @@ async function sendFile(req, res, abs) {
 }
 
 const handler = async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  const p = url.pathname;
-
   try {
+    // Before anything else, the URL parse included: see "who may ask".
+    if (!hostAllowed(req)) return sendJSON(res, 403, { error: 'host não permitido' });
+    let url;
+    try {
+      url = new URL(req.url, 'http://notas');
+    } catch {
+      return sendJSON(res, 400, { error: 'bad url' });
+    }
+    const p = url.pathname;
+
     if (p === '/api/projects') {
-      return sendJSON(res, 200, PROJECTS.map(({ name, root }) => ({ name, root })));
+      // "~" is listed only where it can be opened, so the client knows whether
+      // to offer it. Its root is never a project root for the walks below.
+      const list = PROJECTS.map(({ name, root }) => ({ name, root }));
+      if (isDirect(req)) list.push({ name: BROWSE.name, root: BROWSE.root, browse: true });
+      return sendJSON(res, 200, list);
     }
 
     if (p === '/api/tree') {
-      const project = getProject(url.searchParams.get('project'));
+      const project = projectFor(req, url.searchParams.get('project'));
       if (!project) return sendJSON(res, 404, { error: 'unknown project' });
       if (project.browse) return sendJSON(res, 400, { error: 'use /api/ls for ~' });
       return sendJSON(res, 200, await buildTree(project.root));
     }
 
     if (p === '/api/ls') {
-      const project = getProject(url.searchParams.get('project'));
+      const project = projectFor(req, url.searchParams.get('project'));
       if (!project) return sendJSON(res, 404, { error: 'unknown project' });
       const rel = url.searchParams.get('path') || '';
       const abs = rel === '' ? project.root : safeJoin(project.root, rel);
       if (!abs) return sendJSON(res, 400, { error: 'bad path' });
+      if (hiddenIn(project, abs)) return sendJSON(res, 403, { error: 'caminho oculto' });
       return sendJSON(res, 200, await listDir(abs, rel));
     }
 
     if (p === '/api/file' || p === '/api/stat' || p === '/api/raw') {
-      const project = getProject(url.searchParams.get('project'));
+      const project = projectFor(req, url.searchParams.get('project'));
       if (!project) return sendJSON(res, 404, { error: 'unknown project' });
       const abs = safeJoin(project.root, url.searchParams.get('path') || '');
       if (!abs) return sendJSON(res, 400, { error: 'bad path' });
+      if (hiddenIn(project, abs)) return sendJSON(res, 403, { error: 'caminho oculto' });
 
       if (p === '/api/raw') return await sendFile(req, res, abs);
 
@@ -1277,7 +1346,7 @@ const handler = async (req, res) => {
     }
 
     if (p === '/api/search') {
-      const project = getProject(url.searchParams.get('project'));
+      const project = projectFor(req, url.searchParams.get('project'));
       if (!project) return sendJSON(res, 404, { error: 'unknown project' });
       if (project.browse) return sendJSON(res, 400, { error: 'busca disponível só em projetos' });
       const q = (url.searchParams.get('q') || '').trim();
@@ -1286,7 +1355,7 @@ const handler = async (req, res) => {
     }
 
     if (p === '/api/resolve') {
-      const project = getProject(url.searchParams.get('project'));
+      const project = projectFor(req, url.searchParams.get('project'));
       if (!project) return sendJSON(res, 404, { error: 'unknown project' });
       if (project.browse) return sendJSON(res, 200, { path: null, kind: null });
       const name = (url.searchParams.get('name') || '').trim();
