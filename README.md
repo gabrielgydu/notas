@@ -431,7 +431,31 @@ Saving mid-sentence ends the audio and waits up to 2 s for stt's last turn, then
 
 A note that cites code as inline code, `` `services/api/core/src/modules/inbox/inbox.service.ts:206` ``, names a file in a repository on this PC.
 
-Notas finds that file; the reader part of this (the popup) is described below as it lands.
+When Notas finds exactly one such file, the reference gets a faint dotted underline, and hovering it for a moment opens a popup with the code around that line.
+
+Everything else looks as it did, and Notas stays a reader: there is no editing, no file tree of the repository, no search in it.
+
+### The popup
+
+The header says the repository, the file and line, and either the pin (`@9c3a7e5d2`) or `hoje` for today's file; the full path is in the file name's tooltip.
+
+Below it come the lines around the reference (6 before, 6 after), the referenced ones tinted and with their numbers marked, highlighted by highlight.js when it knows the language.
+
+A range up to 40 lines comes whole, a longer one is cut with a note; a reference without a line shows the top of the file.
+
+A note above the code says when the lines may not be what the note meant: the pin is missing from the clone, the file did not exist at the pin, it was moved or deleted since, or the referenced lines changed since the pin.
+
+The popup stays while the pointer is on the reference or on the popup, and closes when it leaves both, on `Esc`, on a click anywhere else, or when the page scrolls.
+
+While it is open the 2 s autoreload waits, the way it waits for a selection, so a session writing the note does not pull it away.
+
+A double-click still selects a filename, a selection over a reference can still be annotated, and a click on a highlighted reference opens the highlight's popover: none of them opens the code popup.
+
+The open button at the right of the header is not active yet.
+
+All of this happens only on `http://notas`, `127.0.0.1` and `localhost`; on the phone references stay plain code.
+
+References inside an mdt embed are left alone (their pins live in another file), as are those in code blocks, links and the annotations section.
 
 ### Which repositories
 

@@ -1414,3 +1414,101 @@ body {
 /* Mermaid label boxes are exactly as wide as the measured text; if a browser renders the
    font a hair wider, let the glyph spill into the node's own padding instead of clipping. */
 .mermaid foreignObject { overflow: visible; }
+
+/* ------------------------------------------------------------
+   Code references
+   A reference that names exactly one file gets a faint dotted underline;
+   hovering it opens the lines around it. Everything else stays plain code.
+   ------------------------------------------------------------ */
+
+.md code.coderef {
+  text-decoration: underline dotted color-mix(in srgb, var(--muted) 75%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+.code-pop {
+  position: fixed;
+  z-index: 36; /* over the comment popover (35), under the toast (40) */
+  width: min(760px, calc(100vw - 20px));
+  background: var(--paper);
+  border: 1px solid var(--rule-strong);
+  border-radius: 8px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.22);
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink);
+  overflow: hidden;
+}
+.code-pop[hidden] { display: none; }
+
+.code-pop-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 6px 5px 11px;
+  border-bottom: 1px solid var(--rule);
+  color: var(--muted);
+}
+.code-pop-title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.code-pop-file { color: var(--ink); }
+.code-pop-at { flex-shrink: 0; font-size: 11px; }
+
+.code-pop-open {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  background: none;
+  border: 1px solid var(--rule-strong);
+  border-radius: 5px;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 0.12s ease, border-color 0.12s ease;
+}
+.code-pop-open:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
+.code-pop-open:disabled { opacity: 0.35; cursor: default; }
+
+.code-pop-note {
+  padding: 5px 11px;
+  font-size: 11px;
+  color: var(--diff-del);
+  background: var(--diff-del-bg);
+  border-bottom: 1px solid var(--rule);
+}
+.code-pop-note[hidden] { display: none; }
+
+.code-pop-body {
+  max-height: min(55vh, 460px);
+  overflow: auto;
+  overscroll-behavior: contain; /* the page behind must not scroll (and close it) */
+  background: var(--code-bg);
+}
+.code-pop-msg { padding: 10px 11px; color: var(--muted); }
+
+.code-pop-lines {
+  border-collapse: collapse;
+  min-width: 100%;
+  line-height: 1.5;
+  tab-size: 4;
+}
+.code-pop-lines td { padding: 0 12px 0 0; vertical-align: top; white-space: pre; }
+.code-pop-lines .ln {
+  width: 1%;
+  padding: 0 10px 0 11px;
+  text-align: right;
+  color: var(--muted);
+  user-select: none;
+}
+.code-pop-lines tr:first-child td { padding-top: 6px; }
+.code-pop-lines tr:last-child td { padding-bottom: 6px; }
+.code-pop-lines tr.hit td { background: var(--accent-soft); }
+.code-pop-lines tr.hit .ln { color: var(--ink); box-shadow: inset 2px 0 var(--accent); }

@@ -624,9 +624,10 @@
       try {
         const { mtime } = await api('/api/stat', { project, path: relPath });
         if (!state.file || mtime <= state.file.mtime) return;
-        // A selection lives in the nodes a re-render throws away. The change
-        // keeps; it lands on the first tick after the selection is gone.
-        if (window.NotasAnnUI?.holdsPage()) return;
+        // A selection lives in the nodes a re-render throws away, and so does
+        // an open code popup. The change keeps; it lands on the first tick
+        // after the selection or the popup is gone.
+        if (window.NotasAnnUI?.holdsPage() || window.NotasCode?.holdsPage()) return;
         await reloadFile(project, relPath);
       } catch { /* file may be temporarily gone mid-save */ }
     }, 2000);
@@ -653,6 +654,8 @@
     // Every path that shows a file lands here — first open, the 2 s autoreload,
     // the theme-toggle re-route — so one call covers all of them.
     window.NotasAnnUI?.onFileRendered();
+    // After the annotations: it skips their section, which they fold away.
+    window.NotasCode?.onFileRendered(md, project, relPath);
 
     setCrumbs([project, ...relPath.split('/').slice(0, -1)], relPath.split('/').pop());
     setTitle(relPath.split('/').pop());
@@ -683,6 +686,7 @@
     state.file = null;
     state.search = null;
     window.NotasAnnUI?.clear();
+    window.NotasCode?.clear();
     els.copyPath.hidden = true;
     els.mtime.textContent = '';
     els.toc.hidden = true;
@@ -732,6 +736,7 @@
     state.file = null;
     state.search = null;
     window.NotasAnnUI?.clear(); // the rail lives outside #page, so innerHTML won't clear it
+    window.NotasCode?.clear();
     els.copyPath.hidden = true;
     els.mtime.textContent = '';
     setCrumbs(['recentes'], null);
@@ -773,6 +778,7 @@
     state.file = null;
     state.search = null;
     window.NotasAnnUI?.clear();
+    window.NotasCode?.clear();
     els.copyPath.hidden = true;
     els.mtime.textContent = '';
     setCrumbs([state.current, 'busca'], q);
