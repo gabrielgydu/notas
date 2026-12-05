@@ -44,7 +44,6 @@
     project: null,
     path: null,
     results: new Map(), // pin \n text → resolve result, for this note
-    snippets: new Map(), // pin \n text → Promise of a snippet, for this render
     refs: new WeakMap(), // <code> → { text, pin, result }
     pop: null,
     ui: null,
@@ -96,7 +95,6 @@
   async function onFileRendered(md, project, relPath) {
     closePop();
     const gen = ++st.gen;
-    st.snippets.clear();
     if (!LOCAL || !md) return;
     if (st.project !== project || st.path !== relPath) {
       st.project = project;
@@ -253,16 +251,11 @@
     st.ui.note.innerHTML = list.map((t) => `<div>${esc(t)}</div>`).join('');
   }
 
-  function snippetOf(info) {
-    const key = keyOf(info);
-    let p = st.snippets.get(key);
-    if (!p) {
-      p = apiPost('/api/code/snippet', { project: st.project, path: st.path, ref: info.text, pin: info.pin });
-      st.snippets.set(key, p);
-      p.catch(() => st.snippets.get(key) === p && st.snippets.delete(key));
-    }
-    return p;
-  }
+  // Asked afresh at every open: the file may have been edited since the last
+  // one (the open button invites exactly that), and a pinned answer's
+  // `changed` is measured against today's file. A late answer for another
+  // reference is dropped by openPop.
+  const snippetOf = (info) => apiPost('/api/code/snippet', { project: st.project, path: st.path, ref: info.text, pin: info.pin });
 
   // The open button: nvim at the line, mapped from the pin to today's file.
   // Quiet when it simply opens; a toast for an error, or a line that changed.
@@ -321,36 +314,52 @@
     }
   }
 
-  // Under the reference, or above it when there is no room below.
+  // Under the reference when it fits, else on the side with more room, its
+  // body cut to that room: the popup never covers the line it explains. The
+  // side is decided once; testing again after the cut fails on fractions.
   function place(el) {
     const margin = 10;
     const r = el.getBoundingClientRect();
     const pop = st.pop;
+    const body = st.ui.body;
     pop.hidden = false;
     pop.style.visibility = 'hidden';
     pop.style.left = '0px';
     pop.style.top = '0px';
+    body.style.maxHeight = '';
     const w = pop.offsetWidth;
-    const h = pop.offsetHeight;
+    let h = pop.offsetHeight;
+    const below = window.innerHeight - margin - (r.bottom + 6);
+    const above = r.top - 6 - margin;
+    const up = h > below && (h <= above || above > below);
+    const room = Math.max(0, up ? above : below);
+    if (h > room) {
+      body.style.maxHeight = `${Math.max(0, Math.floor(body.offsetHeight - (h - room)))}px`;
+      h = pop.offsetHeight;
+    }
     const left = Math.max(margin, Math.min(r.left, window.innerWidth - w - margin));
-    let top = r.bottom + 6;
-    if (top + h > window.innerHeight - margin) top = Math.max(margin, r.top - h - 6);
     pop.style.left = `${Math.round(left)}px`;
-    pop.style.top = `${Math.round(top)}px`;
+    pop.style.top = `${Math.round(up ? r.top - 6 - h : r.bottom + 6)}px`;
     pop.style.visibility = '';
   }
 
-  function closePop() {
-    clearTimeout(st.hoverTimer);
+  function hidePop() {
     clearTimeout(st.leaveTimer);
-    st.hoverFor = null;
     st.popFor = null;
     if (st.pop) st.pop.hidden = true;
   }
 
+  function closePop() {
+    clearTimeout(st.hoverTimer);
+    st.hoverFor = null;
+    hidePop();
+  }
+
+  // Leaving a reference or the popup only hides it: a hover already pending
+  // on the next reference (`:206`, then `:207`) still opens.
   function scheduleClose() {
     clearTimeout(st.leaveTimer);
-    st.leaveTimer = setTimeout(closePop, LEAVE_MS);
+    st.leaveTimer = setTimeout(hidePop, LEAVE_MS);
   }
 
   const isOpen = () => Boolean(st.pop && !st.pop.hidden);
@@ -359,7 +368,11 @@
 
   const refAt = (node) => (node && node.closest ? node.closest('code.coderef') : null);
 
-  els.page.addEventListener('pointerover', (e) => {
+  // A move, not pointerover: a re-render or a scroll that brings a reference
+  // under a still pointer fires pointerover too, and must not open a popup
+  // (it would also hold the autoreload, and undo Esc). The first real move
+  // over it does.
+  els.page.addEventListener('pointermove', (e) => {
     if (e.pointerType !== 'mouse' && e.pointerType !== 'pen') return;
     const el = refAt(e.target);
     if (!el) return;
@@ -430,7 +443,6 @@
   function clear() {
     closePop();
     st.gen++;
-    st.snippets.clear();
   }
 
   // True while a popup is open: the autoreload waits, as it does for a

@@ -465,9 +465,17 @@ Below it come the lines around the reference (6 before, 6 after), the referenced
 
 A range up to 40 lines comes whole, a longer one is cut with a note; a reference without a line shows the top of the file.
 
+It opens under the reference when it fits, else on the side with more room, its code cut to that room: it never covers the line it explains.
+
+The lines are read afresh at each opening, so a file edited since the last one shows its edit.
+
 A note above the code says when the lines may not be what the note meant: the pin is missing from the clone, the file did not exist at the pin, it was moved or deleted since, or the referenced lines changed since the pin.
 
 The popup stays while the pointer is on the reference or on the popup, and closes when it leaves both, on `Esc`, on a click anywhere else, or when the page scrolls.
+
+Moving straight from one reference to the next (`:206`, then `:207`) opens the next one.
+
+It opens on a move of the pointer: a reference that comes under a still pointer, after an autoreload or a scroll, waits for the pointer to move.
 
 While it is open the 2 s autoreload waits, the way it waits for a selection, so a session writing the note does not pull it away.
 
