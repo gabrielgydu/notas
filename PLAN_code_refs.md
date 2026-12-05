@@ -38,6 +38,19 @@ Method: every inline code span outside fenced blocks in `~/notes/acme/**/*.md`, 
 
 Line numbers drift: `acme-services` was cloned here at `9c3a7e5d2` and pulled once, on 12-04, to `4e8d2a150`; that one pull already moved the files of many references.
 
+### The baseline after phase 1 (2026-12-04, 23:33)
+
+Every Acme note through the browser's own walk (marked, then `codeview.js`'s exclusions), `coderefs.js` and `code.js`; an independent re-count (the real renderer and `scan()`, its own resolver) matched it item by item.
+
+- More references than the census found: the grammar also accepts `(group)` route folders, `.tf`, `~/` and `…/`, and the walk reads the notes in dot folders the census skipped; finding spans with marked instead of a regex per line changed nothing, and nor did exact-beats-suffix.
+- Most resolve to exactly one file, most of those by their exact path.
+- More match several files than the census counted, mostly pairs of the two frontend versions (`src/app/(group)/…`).
+- Most bare `:207` spans continue a reference; the rest stay plain code.
+- Some spans name code the grammar refuses on purpose or by design: repository `.md` docs, extensions it does not list (`nginx.conf`, `Dockerfile`, `.tfvars`), commands or paths with words around them.
+- No pins yet.
+
+So phase 4 has more ambiguous references to look at than the census suggested; most need the `services/web/{,v2/}frontend/` prefix.
+
 ## Decisions
 
 Taken on 2026-12-04:
@@ -278,7 +291,7 @@ Tests: a hidden file in a scratch browse root and in a scratch project, through 
 - `public/coderefs.js` with unit tests: the grammar, every form above (continuations, ranges, `#L`, `(group)` and `[id]` folders, repo prefixes, `~/` paths), and things that must not match.
 - `coderoots.json`, `/api/code/resolve`, `/api/code/snippet`.
 - Tests on scratch git repositories made by the test: exact, suffix, ambiguous, unresolved; pinned, unpinned, short sha, missing sha, file absent at the pin; hidden-folder files; path escapes and symlinks; big and binary files; proxied, foreign-Host and non-JSON requests refused; no write to the scratch repository's `.git/index` after a snippet.
-- A new baseline: every Acme note through `coderefs.js` and the resolver, the results written into this plan.
+- A new baseline: every Acme note through `coderefs.js` and the resolver, the results written into this plan (§ The baseline after phase 1).
 
 ### Phase 2 — hover popup
 
