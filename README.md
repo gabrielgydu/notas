@@ -427,6 +427,96 @@ Typing while the mic is live pauses it and folds the transcript into what you ha
 
 Saving mid-sentence ends the audio and waits up to 2 s for stt's last turn, then writes.
 
+## Code references
+
+A note that cites code as inline code, `` `services/api/core/src/modules/inbox/inbox.service.ts:206` ``, names a file in a repository on this PC.
+
+Notas finds that file; the reader part of this (the popup) is described below as it lands.
+
+### Which repositories
+
+`coderoots.json`, next to `projects.json`, says which repositories the notes in a folder may cite.
+
+It is personal config and not tracked; `coderoots.example.json` is the committed example, and without the file no reference resolves.
+
+```json
+{
+  "~/notes/acme": ["~/acme/*", "~/development/conductor"]
+}
+```
+
+The longest key that contains the note wins, so an Acme note resolves the same whether it is opened through `Acme`, `Notes` or `~`.
+
+`dir/*` is every git repository directly inside `dir`, looked at again every 10 s, so a new clone shows up on its own.
+
+A repository's name is its folder's name; two repositories with the same name under one key are a config error, logged and both skipped.
+
+The file is reloaded on change; `NOTAS_CODEROOTS` points the server at another one.
+
+### What counts as a reference
+
+The grammar lives in `public/coderefs.js`, shared verbatim by the server and the browser:
+
+```
+ref   := [repo "/"] path [ (":" | "#L") line [ ("-" | "–" | "-L") line ] ]
+cont  := ":" line [ "-" line ]          (continues the previous ref in the same block)
+```
+
+- The path ends in a code extension (`ts`, `tsx`, `js`, `go`, `py`, `php`, `sql`, `json`, `yaml`, `sh`, `css`, …; never `md`).
+
+  `[id]`, `(group)` and `@slot` folders are fine, for Next.js routes, and so are hidden folders such as `.github/`.
+- A first segment that is a repository's name picks that repository: `conductor/src/speccer/cli.py:40`.
+- An absolute or `~/` path counts only when it lies inside one of the note's repositories.
+- `…/report/[id]/ReportPage.tsx` asks for a suffix match only.
+- A bare `` `:207` `` or `` `:516-527` `` continues the nearest reference before it in the same paragraph, list item or table cell, with that reference's file and pin.
+
+Globs (`*.sh`), commands (`md2pdf.py --no-toc`), `..` and line 0 are not references.
+
+### Resolving
+
+A path from the repository root is looked up as it is; failing that, it is matched as a suffix of every tracked path (`inbox.service.ts:206` finds `services/…/inbox.service.ts`).
+
+A path from a root beats a suffix elsewhere.
+
+Exactly one match resolves; several are *ambiguous* and show nothing, which is fixed on the writing side by writing the full path.
+
+Only files git tracks resolve, and only regular ones: no links, no submodules.
+
+### Pins
+
+Line numbers drift as the code moves on, so a note can say which commit its references were read at:
+
+```markdown
+<!-- code: acme-services@9c3a7e5d2 -->
+
+<!-- code: acme-services@4e8d2a150 conductor@ab12cd3 -->
+```
+
+A pin applies to the references after it, until the next pin for the same repository; it stands on its own line between blank lines.
+
+A pinned reference reads the file as it was at that commit.
+
+When the repository has no such commit, today's file is read and the popup says so; when the file did not exist at the pin, today's is read too, with a notice.
+
+A note without pins reads today's files.
+
+### Endpoints
+
+Three JSON POSTs, for this PC only:
+
+- `POST /api/code/resolve` with `{ project, path, refs: [{ i, text, pin }] }` answers each reference's `status` (`ok`, `ambiguous`, `none`), and for `ok` its `repo`, `path`, `line`, `end`, the commit it is read at (`sha`, null for today) and any `notice`.
+
+  The browser sends what it found in the page; the server never reads the note.
+- `POST /api/code/snippet` with `{ project, path, ref, pin }` answers the lines around the reference (6 before, 6 after; a range up to 40 lines whole, longer ones cut; the first 20 lines when there is no line), and for a pinned reference whether those lines changed since the pin (`changed`) and whether the file is gone today (`gone`).
+
+They refuse anything but a direct request (no `X-Forwarded-For`, a loopback address), whatever `NOTAS_WRITERS` says, and anything that is not `application/json`, so no other website can send them.
+
+The files they read come from git's own listing of a configured repository, never from the note's text; today's copy is re-checked inside the repository after symlinks.
+
+Files over 5 MB, or with a NUL byte in their first 8 KB, are refused.
+
+No git call writes to the repository: no index refresh, no optional locks, no external diff or textconv, and pathspecs are literal, so an `[id]` folder is not a glob.
+
 ## Creating files (`/api/create`)
 
 `POST /api/create` with `{ project, path, content }` writes a new markdown file and **never touches one that already exists**.
@@ -457,6 +547,7 @@ Env vars:
 - `NOTAS_DICTATE_IDLE_MS` (default 30000; how long a dictation session may go without audio before it is ended).
 - `NOTAS_PROJECTS` (default `projects.json` next to `server.js`; the projects file. Unlike the default, a file named here never falls back to the example).
 - `NOTAS_BROWSE_ROOT` (default the home folder; the root of `~`).
+- `NOTAS_CODEROOTS` (default `coderoots.json` next to `server.js`; which repositories notes may cite).
 
 Only `.md`/`.markdown` and `.pdf` files are listed. Hidden dirs, `node_modules`, `.git`,
 `.obsidian`, `.sync`, `.claude` are skipped. Path traversal outside project
@@ -468,7 +559,9 @@ roots is blocked server-side.
 npm test         # node --test test/*.test.js
 ```
 
-Every server a test starts runs on scratch data made by the test (`test/support.js`): its own projects file and its own `~` root, through `NOTAS_PROJECTS` and `NOTAS_BROWSE_ROOT`.
+Every server a test starts runs on scratch data made by the test (`test/support.js`): its own projects file, its own `~` root and its own code roots, through `NOTAS_PROJECTS`, `NOTAS_BROWSE_ROOT` and `NOTAS_CODEROOTS`.
+
+The code-reference tests build their git repositories in a scratch folder and run the server with a hostile git config (colours forced, an external diff that fails, hunks merged), so no user setting can change what it reads.
 
 None of them ever reads the notes this server serves day to day.
 

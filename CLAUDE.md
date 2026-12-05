@@ -12,7 +12,7 @@ Notas runs as the user service `notas` (`notas.service`), serving `http://notas/
 
 Files under `public/` are read from disk on every request, so a change there is live as soon as it is saved: no restart.
 
-Anything Node loads at startup needs `systemctl --user restart notas`: `server.js`, `public/annotations.js` (the server `require`s it), and `~/development/mdt`.
+Anything Node loads at startup needs `systemctl --user restart notas`: `server.js`, `code.js`, the shared modules the server `require`s (`public/annotations.js`, `public/tasks.js`, `public/coderefs.js`), and `~/development/mdt`.
 
 After a restart, confirm `curl -s -o /dev/null -w '%{http_code}' http://notas/` returns `200`.
 

@@ -27,6 +27,8 @@ try {
 const ann = require('./public/annotations.js');
 // Same reason: the browser and the server must agree on which line a box is.
 const tasks = require('./public/tasks.js');
+// Code references in notes: which file a `path.ts:206` names, and its lines.
+const { createCode } = require('./code.js');
 
 const ROOT = __dirname;
 // Port 80 lets "http://notas/" work without a port (needs the unprivileged-port
@@ -114,6 +116,13 @@ function loadProjects() {
   }
   return projects;
 }
+
+// Which repositories a notes folder may cite; see code.js and the README.
+const code = createCode({
+  file: process.env.NOTAS_CODEROOTS
+    ? path.resolve(expandHome(process.env.NOTAS_CODEROOTS))
+    : path.join(ROOT, 'coderoots.json'),
+});
 
 let PROJECTS = loadProjects();
 // Reload projects.json on change so edits apply without restart.
@@ -828,6 +837,60 @@ async function handleCreate(req, res) {
   });
 }
 
+/* ---------- code references ----------
+ *
+ * The browser sends the references it found in a rendered note; code.js
+ * resolves them against the repositories coderoots.json gives the note's
+ * folder. Code exists only on this PC: these endpoints refuse anything but a
+ * direct request, whatever NOTAS_WRITERS says, and only take JSON, so no other
+ * website can send them (no preflight is ever answered). Being POSTs, they
+ * are never cached by sw.js either. */
+
+const CODE_TEXT_MAX = 1000;
+const CODE_REFS_MAX = 5000;
+
+const codeText = (v) => typeof v === 'string' && v.length > 0 && v.length <= CODE_TEXT_MAX;
+const codePin = (v) => v === undefined || (typeof v === 'string' && v.length <= CODE_TEXT_MAX);
+
+// The note the references came from, as a real path: its folder decides
+// which repositories it may cite.
+async function codeNote(req, body) {
+  const project = projectFor(req, body && body.project);
+  if (!project) return { status: 404, error: 'unknown project' };
+  const abs = safeJoin(project.root, typeof body.path === 'string' ? body.path : '');
+  if (!abs || fileKind(abs) !== 'md') return { status: 400, error: 'bad path' };
+  if (hiddenIn(project, abs)) return { status: 403, error: 'caminho oculto' };
+  try {
+    return { real: await fsp.realpath(abs) };
+  } catch {
+    return { status: 404, error: 'not found' };
+  }
+}
+
+async function handleCode(req, res, p) {
+  let body;
+  try {
+    body = await readJSON(req, res);
+  } catch (e) {
+    return sendJSON(res, e.status || 400, { error: e.message });
+  }
+  if (p !== '/api/code/resolve' && p !== '/api/code/snippet') return sendJSON(res, 404, { error: 'not found' });
+  const note = await codeNote(req, body);
+  if (note.error) return sendJSON(res, note.status, { error: note.error });
+
+  if (p === '/api/code/resolve') {
+    const refs = body.refs;
+    const valid = (r) => r && Number.isInteger(r.i) && codeText(r.text) && codePin(r.pin);
+    if (!Array.isArray(refs) || refs.length > CODE_REFS_MAX || !refs.every(valid)) {
+      return sendJSON(res, 400, { error: 'bad refs' });
+    }
+    return sendJSON(res, 200, { results: await code.resolveAll(note.real, refs) });
+  }
+  if (!codeText(body.ref) || !codePin(body.pin)) return sendJSON(res, 400, { error: 'bad ref' });
+  const out = await code.snippet(note.real, body.ref, body.pin || '');
+  return sendJSON(res, out.status, out.body || { error: out.error });
+}
+
 /* ---------- dictation ----------
  *
  * The browser streams raw PCM (s16le, 16 kHz, mono) over a same-origin
@@ -1384,6 +1447,13 @@ const handler = async (req, res) => {
       if (p === '/api/task') return await handleTask(req, res);
       if (p === '/api/create') return await handleCreate(req, res);
       return await handleAnnotateDelete(req, res);
+    }
+
+    if (p.startsWith('/api/code/')) {
+      if (!isDirect(req)) return sendJSON(res, 403, { error: 'código só neste PC' });
+      if (req.method !== 'POST') return sendJSON(res, 405, { error: 'method not allowed' });
+      if (!isJSON(req)) return sendJSON(res, 415, { error: 'use application/json' });
+      return await handleCode(req, res, p);
     }
 
     // Static assets: /vendor/* from vendor dir, everything else from public.
