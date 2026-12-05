@@ -12,7 +12,7 @@ const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
-const { scratchDir, startServer, stopServer, postJSON, request, until } = require('./support.js');
+const { scratchDir, startServer, stopServer, postJSON, request, until, cleanEnv } = require('./support.js');
 const { mapLine, parseHunks, createCode } = require('../code.js');
 
 const data = fs.realpathSync(scratchDir());
@@ -23,7 +23,7 @@ let B; // svc's second commit
 let G; // gone's second commit, garbage-collected by its test
 
 const GIT_ENV = {
-  ...process.env,
+  ...cleanEnv(),
   GIT_CONFIG_GLOBAL: '/dev/null',
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_AUTHOR_NAME: 'test',
@@ -480,27 +480,168 @@ test('mapLine: before, after and inside hunks', () => {
 
 /* ---------- what is re-read, and when ---------- */
 
-// In this process, with short lifetimes: the server's are seconds long.
+// In this process, on a clock the test moves: the server's lifetimes are
+// seconds long.
 test('a new repository, a new commit and a changed config are all seen', async () => {
   const dir = P('ttl');
   const note = path.join(dir, 'notes', 'n.md');
   makeRepo(path.join(dir, 'repos', 't1'), { 'a1.ts': 'a\n' });
   const roots = path.join(dir, 'coderoots.json');
   write(roots, JSON.stringify({ [path.join(dir, 'notes')]: [path.join(dir, 'repos', '*')] }));
-  const code = createCode({ file: roots, log: () => {}, ttl: { repos: 40, today: 40 } });
+  let clock = 0;
+  const code = createCode({ file: roots, log: () => {}, ttl: { repos: 40, today: 40 }, now: () => clock });
   const status = async (text) => (await code.resolveAll(note, [{ i: 0, text }]))[0].status;
   assert.equal(await status('a1.ts'), 'ok');
-  // A repository added under dir/*.
+  // A repository added under dir/*: seen once the list of them expires.
   makeRepo(path.join(dir, 'repos', 't2'), { 'b2.ts': 'b\n' });
   assert.equal(await status('b2.ts'), 'none');
-  await until(async () => (await status('b2.ts')) === 'ok', 2000, 't2 to be listed');
-  // A file committed today.
+  clock += 40;
+  assert.equal(await status('b2.ts'), 'ok');
+  // A file committed today: seen once the listing expires.
   write(path.join(dir, 'repos', 't1', 'c1.ts'), 'c\n');
   git(path.join(dir, 'repos', 't1'), 'add', 'c1.ts');
   git(path.join(dir, 'repos', 't1'), 'commit', '-q', '-m', 'c1');
-  await until(async () => (await status('c1.ts')) === 'ok', 2000, 'c1.ts to be listed');
-  // The config itself, rewritten: watched every 2 s.
+  assert.equal(await status('c1.ts'), 'none');
+  clock += 40;
+  assert.equal(await status('c1.ts'), 'ok');
+  // The config itself, rewritten: watched every 2 s, whatever the clock.
   makeRepo(path.join(dir, 'other', 'o1'), { 'o1.ts': 'o\n' });
   write(roots, JSON.stringify({ [path.join(dir, 'notes')]: [path.join(dir, 'repos', '*'), path.join(dir, 'other', 'o1')] }));
   await until(async () => (await status('o1.ts')) === 'ok', 6000, 'the config to be reloaded');
+});
+
+/* ---------- pins, in this process ----------
+ *
+ * Each test has repositories of its own under dir/repos, for notes under
+ * dir/notes, and a resolver of its own. */
+
+function inproc(name, opts = {}) {
+  const dir = P('inproc', name);
+  const roots = path.join(dir, 'coderoots.json');
+  write(roots, JSON.stringify({ [path.join(dir, 'notes')]: [path.join(dir, 'repos', '*')] }));
+  const code = createCode({ file: roots, log: () => {}, ...opts });
+  const note = path.join(dir, 'notes', 'n.md');
+  const one = async (text, pin) => (await code.resolveAll(note, [{ i: 0, text, pin }]))[0];
+  return { dir, repo: (n) => path.join(dir, 'repos', n), code, note, one };
+}
+
+// A loose object's file.
+const objectFile = (repo, id) => path.join(repo, '.git', 'objects', id.slice(0, 2), id.slice(2));
+
+// Unreachable, then pruned.
+function dropUnreachable(repo) {
+  git(repo, 'reflog', 'expire', '--expire=now', '--all');
+  git(repo, 'gc', '-q', '--prune=now');
+}
+
+test('a pin is asked about again once its answer expires: a commit a pull brings is seen', async () => {
+  let clock = 0;
+  const t = inproc('late', { ttl: { sha: 50 }, now: () => clock });
+  const repo = t.repo('late');
+  makeRepo(repo, { 'k.ts': 'first\n' });
+  // The commit is made in another clone and fetched later, as a pull would.
+  const other = path.join(t.dir, 'elsewhere');
+  git(t.dir, 'clone', '-q', repo, other);
+  write(path.join(other, 'k.ts'), 'from the pull\n');
+  git(other, 'commit', '-q', '-am', 'pulled');
+  const N = git(other, 'rev-parse', 'HEAD');
+  const pin = `late@${N.slice(0, 9)}`;
+  const at = async () => {
+    const r = await t.one('k.ts:1', pin);
+    return [r.status, r.sha, r.notice];
+  };
+  assert.deepEqual(await at(), ['ok', null, 'pin-missing']);
+  git(repo, 'fetch', '-q', other);
+  assert.deepEqual(await at(), ['ok', null, 'pin-missing'], 'the answer is kept until it expires');
+  clock += 50;
+  assert.deepEqual(await at(), ['ok', N, null]);
+});
+
+test('a commit git fails to list but still has leaves the reference plain, not missing', async () => {
+  const t = inproc('unlisted');
+  const repo = t.repo('h');
+  const H = makeRepo(repo, { 'k.ts': 'l1\nl2\n' });
+  write(path.join(repo, 'k.ts'), 'top\nl1\nl2\n');
+  git(repo, 'commit', '-q', '-am', 'a line on top');
+  const pin = `h@${H.slice(0, 9)}`;
+  // The commit's tree unreadable for a while: git fails to list a commit it
+  // still has, as a timeout or a listing too long for the buffer would.
+  const tree = objectFile(repo, git(repo, 'rev-parse', `${H}^{tree}`));
+  fs.renameSync(tree, `${tree}.away`);
+  try {
+    assert.equal((await t.one('k.ts:1', pin)).status, 'none');
+    assert.equal((await t.code.locate(t.note, 'k.ts:1', pin)).status, 404);
+    assert.equal((await t.code.snippet(t.note, 'k.ts:1', pin)).status, 404);
+  } finally {
+    fs.renameSync(`${tree}.away`, tree);
+  }
+  const r = await t.one('k.ts:1', pin);
+  assert.deepEqual([r.status, r.sha, r.notice], ['ok', H, null]);
+  const at = await t.code.locate(t.note, 'k.ts:1', pin);
+  assert.deepEqual([at.status, at.line, at.from], [200, 2, 1]);
+});
+
+test('a commit that leaves the clone after its id was looked up reads as missing', async () => {
+  const t = inproc('lost');
+  const repo = t.repo('l');
+  makeRepo(repo, { 'v.ts': 'today\n' });
+  write(path.join(repo, 'v.ts'), 'at the pin\n');
+  git(repo, 'commit', '-q', '-am', 'to be lost');
+  const L = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'reset', '-q', '--hard', 'HEAD~1');
+  // Its id is known, its files not yet listed; then it is pruned.
+  assert.equal(await t.code.git.fullSha(repo, L.slice(0, 9)), L);
+  dropUnreachable(repo);
+  const r = await t.one('v.ts:1', `l@${L.slice(0, 9)}`);
+  assert.deepEqual([r.status, r.sha, r.notice], ['ok', null, 'pin-missing']);
+});
+
+test('a reference that turns ambiguous once its pin has left says so', async () => {
+  const t = inproc('twin');
+  const repo = t.repo('w');
+  // Today two twin.ts; at the pin, one, at the root.
+  makeRepo(repo, { 'a/twin.ts': 'a\n', 'b/twin.ts': 'b\n' });
+  git(repo, 'rm', '-q', '-r', 'a', 'b');
+  write(path.join(repo, 'twin.ts'), 'one\n');
+  git(repo, 'add', 'twin.ts');
+  git(repo, 'commit', '-q', '-m', 'one twin');
+  const T = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'reset', '-q', '--hard', 'HEAD~1');
+  const pin = `w@${T.slice(0, 9)}`;
+  const before = await t.code.snippet(t.note, 'twin.ts:1', pin);
+  assert.deepEqual([before.status, before.body && before.body.lines], [200, ['one']]);
+  dropUnreachable(repo);
+  assert.deepEqual(await t.code.snippet(t.note, 'twin.ts:1', pin), { status: 404, error: 'referência ambígua' });
+  assert.equal((await t.one('twin.ts:1', pin)).status, 'ambiguous');
+});
+
+test('a pin naming an annotated tag reads at its commit', async () => {
+  const t = inproc('tagged');
+  const repo = t.repo('tg');
+  const C = makeRepo(repo, { 'a.ts': 'at the tag\n' });
+  git(repo, 'tag', '-a', 'v1', '-m', 'v1');
+  const tag = git(repo, 'rev-parse', 'v1'); // the tag object's own id
+  assert.notEqual(tag, C);
+  write(path.join(repo, 'a.ts'), 'today\n');
+  git(repo, 'commit', '-q', '-am', 'later');
+  for (const p of [tag.slice(0, 9), tag]) {
+    const r = await t.one('a.ts:1', `tg@${p}`);
+    assert.deepEqual([r.status, r.sha, r.notice], ['ok', C, null], p);
+  }
+  const sn = await t.code.snippet(t.note, 'a.ts:1', `tg@${tag.slice(0, 9)}`);
+  assert.deepEqual(sn.body.lines, ['at the tag']);
+});
+
+test('the longest folder wins wherever it stands in the file', async () => {
+  // The longer key first here; the server's config has it after the shorter.
+  const roots = P('inproc', 'order', 'coderoots.json');
+  write(roots, JSON.stringify({
+    [P('notes', 'acme')]: [P('repos', '*')],
+    [P('notes')]: [P('tools', 'cond')],
+  }));
+  const code = createCode({ file: roots, log: () => {} });
+  const [acme] = await code.resolveAll(P('notes', 'acme', 'day.md'), [{ i: 0, text: 'inbox.service.ts:5' }]);
+  assert.deepEqual([acme.status, acme.repo], ['ok', 'svc']);
+  const [other] = await code.resolveAll(P('notes', 'other', 'x.md'), [{ i: 0, text: 'src/speccer/cli.py:1' }]);
+  assert.deepEqual([other.status, other.repo], ['ok', 'cond']);
 });

@@ -150,17 +150,6 @@
   // through to the default (an external one) overflows the stack.
   const MARKED_BASE = { gfm: true, extensions: [wikilinkExt] };
 
-  // Notes made for the printer carry their own <style> (near-black ink, tight
-  // margins). In the page it would restyle Notas itself, so it is dropped.
-  // A <style> shown in a code block is already escaped and doesn't match.
-  const STYLE_BLOCK = /<style\b[^>]*>[\s\S]*?<\/style\s*>/gi;
-
-  // A <meta http-equiv="refresh"> navigates as soon as it is inserted, and no
-  // CSP can stop it: a note could send the reader anywhere with no click. A
-  // raw <meta> tag is shown as text instead; one in a code span is already
-  // escaped. Run after STYLE_BLOCK, whose cut could join the halves of one.
-  const META_TAG = /<(?=meta\b)/gi;
-
   // Answers the page's HTML and, for every task-list box in it, the key of the
   // line it stands on (public/tasks.js). marked walks its tokens and draws its
   // boxes in the same order, so box data-task="i" is keys[i].
@@ -199,7 +188,8 @@
     md.walkTokens(tokens, (t) => {
       if (t.type === 'list_item' && t.task) keys.push(NotasTasks.taskKey(t.raw.split('\n')[0]));
     });
-    return { html: md.parser(tokens).replace(STYLE_BLOCK, '').replace(META_TAG, '&lt;'), keys };
+    // <style> and <meta> are taken out (public/notehtml.js).
+    return { html: NotasNoteHTML.clean(md.parser(tokens)), keys };
   }
 
   /* ---------- task checkboxes ----------
@@ -533,12 +523,21 @@
       els.toc.hidden = true;
       return;
     }
-    let html = '<div class="toc-title">conteúdo</div>';
-    headings.forEach((h, i) => {
+    // Built as elements: a heading's id comes from the note, and written into
+    // HTML it would be read as markup a second time (a `"><meta …>` in it).
+    const title = document.createElement('div');
+    title.className = 'toc-title';
+    title.textContent = 'conteúdo';
+    const items = [...headings].map((h, i) => {
       h.id = h.id || `h-${i}`;
-      html += `<a class="lvl-${h.tagName === 'H3' ? 3 : 2}" href="#${h.id}" data-target="${h.id}">${esc(h.textContent)}</a>`;
+      const a = document.createElement('a');
+      a.className = `lvl-${h.tagName === 'H3' ? 3 : 2}`;
+      a.href = `#${encodeURIComponent(h.id)}`;
+      a.dataset.target = h.id;
+      a.textContent = h.textContent;
+      return a;
     });
-    els.toc.innerHTML = html;
+    els.toc.replaceChildren(title, ...items);
     els.toc.hidden = false;
 
     // scroll-spy

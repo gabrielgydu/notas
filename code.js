@@ -33,7 +33,7 @@ const MAX_RANGE = 40; // longer ranges are cut
 const HEAD = 20; // lines shown for a reference without a line
 const MAX_LINE = 1000; // characters of a line sent; a minified file is cut
 const TREES = 12; // commit listings kept (one can run to megabytes parsed)
-// How long an answer is reused, in ms. A test passes its own.
+// How long an answer is reused, in ms. A test passes its own, and its own clock.
 const TTL = {
   today: 5000, // a working-tree listing
   repos: 10000, // the repositories of a `dir/*`
@@ -61,7 +61,7 @@ function realSync(p) {
  * two with the same name in one entry are a config error, logged and
  * skipped. */
 
-function createRoots(file, log, ttl) {
+function createRoots(file, log, ttl, now) {
   let entries = [];
   const repoCache = new Map(); // entry key → { at, repos }
   const warned = new Set();
@@ -125,7 +125,7 @@ function createRoots(file, log, ttl) {
 
   function reposOf(entry) {
     const hit = repoCache.get(entry.key);
-    if (hit && Date.now() - hit.at < ttl.repos) return hit.repos;
+    if (hit && now() - hit.at < ttl.repos) return hit.repos;
     const byName = new Map();
     for (const given of entry.specs.flatMap(expand)) {
       const name = path.basename(given);
@@ -139,7 +139,7 @@ function createRoots(file, log, ttl) {
       if (list.length > 1) warn(`coderoots: two repositories named ${name} under "${entry.key}", both skipped`);
       else repos.push(list[0]);
     }
-    repoCache.set(entry.key, { at: Date.now(), repos });
+    repoCache.set(entry.key, { at: now(), repos });
     return repos;
   }
 
@@ -214,7 +214,7 @@ function parseListing(buf) {
   return { files, byBase };
 }
 
-function createGit(ttl) {
+function createGit(ttl, now) {
   const today = new Map(); // root → { at, listing: Promise }
   const trees = new Map(); // root\0sha → Promise, oldest first
   const shas = new Map(); // root\0pin → { at, full: Promise }
@@ -222,9 +222,9 @@ function createGit(ttl) {
   // The tracked files of the working tree, re-listed after ttl.today.
   function todayListing(root) {
     const hit = today.get(root);
-    if (hit && Date.now() - hit.at < ttl.today) return hit.listing;
+    if (hit && now() - hit.at < ttl.today) return hit.listing;
     const listing = git(root, ['ls-files', '-z', '-s']).then(parseListing);
-    const entry = { at: Date.now(), listing };
+    const entry = { at: now(), listing };
     today.set(root, entry);
     listing.catch(() => today.get(root) === entry && today.delete(root));
     return listing;
@@ -254,8 +254,8 @@ function createGit(ttl) {
     if (!/^[0-9a-f]{7,40}$/.test(sha)) return Promise.resolve(null);
     const key = `${root}\0${sha}`;
     const hit = shas.get(key);
-    if (hit && Date.now() - hit.at < ttl.sha) return hit.full;
-    const entry = { at: Date.now(), full: commitOf(root, sha).catch(() => null) };
+    if (hit && now() - hit.at < ttl.sha) return hit.full;
+    const entry = { at: now(), full: commitOf(root, sha).catch(() => null) };
     shas.set(key, entry);
     return entry.full;
   }
@@ -270,11 +270,18 @@ function createGit(ttl) {
     const ids = String(await git(root, ['rev-parse', `--disambiguate=${sha}`]).catch(() => ''))
       .split('\n')
       .filter(isFull);
-    const commits = [];
+    const commits = new Set();
     for (const id of ids) {
-      if (String(await git(root, ['cat-file', '-t', id])).trim() === 'commit') commits.push(id);
+      const type = String(await git(root, ['cat-file', '-t', id])).trim();
+      if (type === 'commit') commits.add(id);
+      // An annotated tag's own id, as `git rev-parse v1.2` prints it, stands
+      // for its commit. A full id is read as an object, never as a ref.
+      if (type === 'tag') {
+        const peeled = String(await git(root, ['rev-parse', '--verify', '--quiet', `${id}^{commit}`]).catch(() => '')).trim();
+        if (isFull(peeled)) commits.add(peeled);
+      }
     }
-    return commits.length === 1 ? commits[0] : null;
+    return commits.size === 1 ? [...commits][0] : null;
   }
 
   // After git failed to read a pinned commit (gone with a re-clone or a gc),
@@ -396,10 +403,10 @@ const READ_ERRORS = {
 
 /* ---------- the resolver ---------- */
 
-function createCode({ file, log = (m) => console.warn(`[notas] ${m}`), ttl = {} } = {}) {
+function createCode({ file, log = (m) => console.warn(`[notas] ${m}`), ttl = {}, now = Date.now } = {}) {
   const ttls = { ...TTL, ...ttl };
-  const roots = createRoots(file, log, ttls);
-  const g = createGit(ttls);
+  const roots = createRoots(file, log, ttls, now);
+  const g = createGit(ttls, now);
 
   // `{ status: 'ok', repo, path, line, end, sha, at, notice }`, or
   // `{ status: 'ambiguous', count }`, or `{ status: 'none' }`.
@@ -442,7 +449,9 @@ function createCode({ file, log = (m) => console.warn(`[notas] ${m}`), ttl = {} 
     };
 
     // Each repository at its pin, or today when it has none (or when asked).
-    // A commit git cannot list any more counts as missing.
+    // A commit git cannot list is asked about afresh: gone (a re-clone, a
+    // gc), it counts as missing; still there, git failed for another reason
+    // (a timeout, a listing over the buffer) and the reference stays plain.
     const look = (today) =>
       Promise.all(
         targets.map(async (t) => {
@@ -453,8 +462,9 @@ function createCode({ file, log = (m) => console.warn(`[notas] ${m}`), ttl = {} 
             try {
               listing = await treeOf(t.repo.root, sha);
             } catch (e) {
-              roots.warn(`code: ${t.repo.name}@${pinned}: ${e.stderr || e.message}`);
               g.forget(t.repo.root, pinned, sha);
+              if (await g.fullSha(t.repo.root, pinned)) throw e;
+              roots.warn(`code: ${t.repo.name}@${pinned}: ${e.stderr || e.message}`);
               sha = null;
             }
           }
@@ -524,9 +534,11 @@ function createCode({ file, log = (m) => console.warn(`[notas] ${m}`), ttl = {} 
   // A pinned read that git fails (the commit left with a re-clone or a gc,
   // after the pin was resolved) is tried once more, with the pin asked about
   // afresh: it then reads as missing, and today's file is shown.
+  const unresolved = (r) => ({ status: 404, error: r.status === 'ambiguous' ? 'referência ambígua' : 'referência não encontrada' });
+
   async function withRetry(noteReal, text, pin, work) {
     const r = await resolveSafe(roots.entryFor(noteReal), text, pin);
-    if (r.status !== 'ok') return { status: 404, error: r.status === 'ambiguous' ? 'referência ambígua' : 'referência não encontrada' };
+    if (r.status !== 'ok') return unresolved(r);
     try {
       return await work(r);
     } catch (e) {
@@ -534,7 +546,7 @@ function createCode({ file, log = (m) => console.warn(`[notas] ${m}`), ttl = {} 
       roots.warn(`code: ${text} at ${r.at}: ${e.stderr || e.message}`);
       g.forget(r._repo.root, r.at, r.sha);
       const again = await resolveSafe(roots.entryFor(noteReal), text, pin);
-      if (again.status !== 'ok') return { status: 404, error: 'referência não encontrada' };
+      if (again.status !== 'ok') return unresolved(again);
       return work(again);
     }
   }

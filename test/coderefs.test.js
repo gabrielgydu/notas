@@ -197,3 +197,25 @@ test('assign: a file:line that is no reference ends the chain', () => {
     { at: 8, text: 'inbox.service.ts:207', pin: '', cont: true },
   ]);
 });
+
+test('assign: a host and port, an image tag or a time is no file, and the chain goes on', () => {
+  for (const between of ['localhost:3000', '127.0.0.1:7777', 'node:20-alpine', 'redis:7', '14:30', 'http://localhost:3000/x']) {
+    const P1 = {};
+    const out = R.assign([
+      { code: 'server.ts:40', block: P1 },
+      { code: between, block: P1 },
+      { code: ':52', block: P1 },
+    ]);
+    assert.deepEqual(out.map((o) => o.text), ['server.ts:40', 'server.ts:52'], between);
+  }
+  // Files without a code extension still end it.
+  for (const file of ['Makefile:3', 'Jenkinsfile:9', 'notes/x.txt:2', '.env:3']) {
+    const P1 = {};
+    const out = R.assign([
+      { code: 'server.ts:40', block: P1 },
+      { code: file, block: P1 },
+      { code: ':52', block: P1 },
+    ]);
+    assert.deepEqual(out.map((o) => o.text), ['server.ts:40'], file);
+  }
+});

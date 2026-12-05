@@ -10,7 +10,7 @@ const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
-const { scratchDir, startServer, stopServer, postJSON, request } = require('./support.js');
+const { scratchDir, startServer, stopServer, postJSON, request, cleanEnv } = require('./support.js');
 const { OPEN_CMD, splitArgs, fillArgs, openCommand, launch } = require('../code.js');
 
 const data = fs.realpathSync(scratchDir());
@@ -21,7 +21,7 @@ let s;
 let pin; // the commit the note was written against
 
 const GIT_ENV = {
-  ...process.env,
+  ...cleanEnv(),
   GIT_CONFIG_GLOBAL: '/dev/null',
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_AUTHOR_NAME: 'test',

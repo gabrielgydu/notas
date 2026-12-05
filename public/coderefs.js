@@ -127,7 +127,11 @@
      list item or table cell. Answers `[{ at, text, pin, cont }]`: `at` is the
      item's index, `text` what to resolve (a continuation's is its
      reference's path with its own lines), `pin` the pins in force for it. */
-  const FILE_LINE = /^\S+(?::|#L)\d/;
+  // A file and a line that is no reference: a note (`days/x.md#L40`), a
+  // `Dockerfile:12`. Its last segment has an extension or is a *file name;
+  // a host and port, an image tag or a time (`localhost:3000`, `node:20`,
+  // `14:30`) is no file and leaves the chain alone.
+  const FILE_LINE = /^(?:\S*\/)?(?:[^\s/:#]*\.[A-Za-z]\w*|[A-Z]\w*file|makefile|justfile)(?::|#L)\d/;
 
   function assign(items) {
     const pins = new Map();

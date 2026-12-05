@@ -48,6 +48,15 @@ function scratchDir(prefix = 'notas-test-') {
   return dir;
 }
 
+// This process's environment without the variables that point git at a
+// repository (GIT_DIR, GIT_INDEX_FILE, …): git exports them to its hooks, and
+// tests run from one would read and write the repository being committed.
+function cleanEnv() {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k.startsWith('GIT_')) delete env[k];
+  return env;
+}
+
 async function startServer(env = {}, { host = '127.0.0.1' } = {}) {
   const port = await freePort(host);
   const scratch = scratchDir('notas-server-');
@@ -59,7 +68,7 @@ async function startServer(env = {}, { host = '127.0.0.1' } = {}) {
   const proc = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
     cwd: ROOT,
     env: {
-      ...process.env,
+      ...cleanEnv(),
       NOTAS_PORTS: String(port),
       NOTAS_HOST: host,
       NOTAS_PROJECTS: projects,
@@ -140,4 +149,5 @@ const query = (params) => new URLSearchParams(params).toString();
 module.exports = {
   ROOT, sleep, until, freePort, scratchDir, startServer, stopServer,
   request, get, postJSON, rawRequest, query,
+  cleanEnv,
 };

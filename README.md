@@ -102,7 +102,9 @@ So the app page is served with a Content-Security-Policy: script only from Notas
 
 The policy goes with the file, not the address, so `/index.html/` carries it too.
 
-A policy cannot stop `<meta http-equiv="refresh">`, which would send the reader to another address with no click; a raw `<meta>` tag in a note is shown as text.
+A policy cannot stop `<meta http-equiv="refresh">`, which would send the reader to another address with no click; a raw `<meta>` tag in a note is shown as text, and a `<style>` is dropped (`public/notehtml.js`).
+
+Nothing taken out of a rendered note goes back into the page as HTML: the table of contents is built from the headings as elements, so a heading's `id` stays text.
 
 `/api/raw` sandboxes everything it serves except a PDF (`Content-Security-Policy: sandbox`, so a page or SVG opened from a note renders without script), and serves `.js`, `.css` and `.json` as plain text.
 
@@ -473,13 +475,17 @@ A note above the code says when the lines may not be what the note meant: the pi
 
 The popup stays while the pointer is on the reference or on the popup, and closes when it leaves both, on `Esc`, on a click anywhere else, or when the page scrolls.
 
+After `Esc` it stays closed until the pointer has left the reference.
+
 Moving straight from one reference to the next (`:206`, then `:207`) opens the next one.
 
 It opens on a move of the pointer: a reference that comes under a still pointer, after an autoreload or a scroll, waits for the pointer to move.
 
 While it is open the 2 s autoreload waits, the way it waits for a selection, so a session writing the note does not pull it away.
 
-A double-click still selects a filename, a selection over a reference can still be annotated, and a click on a highlighted reference opens the highlight's popover: none of them opens the code popup.
+A double-click still selects a filename, a selection over a reference can still be annotated, and a click on a highlighted reference opens the highlight's popover: none of them opens the code popup, nor does a nudge of the pointer after them, until it has left the reference.
+
+In a short window the code is cut to the room beside the reference, scrolled so the referenced line shows; in a window too short even for the popup's head, the popup covers the reference rather than leave the window.
 
 ### Opening the file
 
@@ -538,6 +544,8 @@ cont  := ":" line [ "-" line ]          (continues the previous ref in the same 
 
   A `file:line` that is no reference, such as `Dockerfile:12` or a note's `days/x.md:40`, ends the chain: a `:14` after it is plain code.
 
+  A host and port, an image tag or a time (`localhost:3000`, `node:20`, `14:30`) names no file and does not end it.
+
 Globs (`*.sh`), commands (`md2pdf.py --no-toc`), `..` and line 0 are not references.
 
 ### Resolving
@@ -568,7 +576,9 @@ When the repository has no such commit, today's file is read and the popup says 
 
 A pin's commit is asked about again every 30 s, so one that arrives with a pull is found, and one that leaves with a re-clone or a gc is reported missing at the next read.
 
-A pin is a commit id, even where a branch or a tag has the same name.
+When git fails to read a commit the clone still has (a timeout, a listing too long), the reference stays plain code for that read instead.
+
+A pin is a commit id, even where a branch or a tag has the same name; an annotated tag's own id, as `git rev-parse v1.2` prints it, reads as its commit.
 
 A note without pins reads today's files.
 

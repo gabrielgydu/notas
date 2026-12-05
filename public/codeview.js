@@ -307,16 +307,21 @@
     setOpenable(data);
     st.ui.body.innerHTML = linesHTML(data);
     place(el);
-    // A long range or a reference deep in a big window: start at its first line.
-    const hit = st.ui.body.querySelector('tr.hit');
-    if (hit && st.ui.body.scrollHeight > st.ui.body.clientHeight) {
-      st.ui.body.scrollTop = Math.max(0, hit.offsetTop - 3 * hit.offsetHeight);
+    // A long range or a reference deep in a big window: start at its first
+    // line, three lines down, or fewer when place() left the body less room.
+    const body = st.ui.body;
+    const hit = body.querySelector('tr.hit');
+    if (hit && body.scrollHeight > body.clientHeight) {
+      const lead = Math.min(3 * hit.offsetHeight, Math.max(0, body.clientHeight - hit.offsetHeight) / 2);
+      body.scrollTop = Math.max(0, hit.offsetTop - lead);
     }
   }
 
   // Under the reference when it fits, else on the side with more room, its
   // body cut to that room: the popup never covers the line it explains. The
   // side is decided once; testing again after the cut fails on fractions.
+  // In a window too short for even its head and notes it stays inside the
+  // window, over the reference.
   function place(el) {
     const margin = 10;
     const r = el.getBoundingClientRect();
@@ -339,7 +344,7 @@
     }
     const left = Math.max(margin, Math.min(r.left, window.innerWidth - w - margin));
     pop.style.left = `${Math.round(left)}px`;
-    pop.style.top = `${Math.round(up ? r.top - 6 - h : r.bottom + 6)}px`;
+    pop.style.top = `${Math.round(up ? Math.max(margin, r.top - 6 - h) : r.bottom + 6)}px`;
     pop.style.visibility = '';
   }
 
@@ -370,8 +375,8 @@
 
   // A move, not pointerover: a re-render or a scroll that brings a reference
   // under a still pointer fires pointerover too, and must not open a popup
-  // (it would also hold the autoreload, and undo Esc). The first real move
-  // over it does.
+  // (it would also hold the autoreload). The first real move over it does,
+  // unless Esc, a press or a drag has quieted that reference.
   els.page.addEventListener('pointermove', (e) => {
     if (e.pointerType !== 'mouse' && e.pointerType !== 'pen') return;
     const el = refAt(e.target);
@@ -380,9 +385,10 @@
       clearTimeout(st.leaveTimer);
       return;
     }
-    // A button held down is a selection being dragged; a pressed reference
-    // waits until the pointer has left it.
-    if (e.buttons || el === st.muted || el === st.hoverFor) return;
+    // A button held down is a selection being dragged: the reference it ends
+    // on stays quiet, like a pressed one, until the pointer has left it.
+    if (e.buttons) st.muted = el;
+    if (el === st.muted || el === st.hoverFor) return;
     clearTimeout(st.hoverTimer);
     st.hoverFor = el;
     st.hoverTimer = setTimeout(() => {
@@ -426,6 +432,9 @@
       if (e.key !== 'Escape' || !isOpen()) return;
       e.preventDefault();
       e.stopImmediatePropagation();
+      // Closed for good: the next move on the same reference must not open
+      // it again. Leaving the reference ends that.
+      st.muted = st.popFor;
       closePop();
     },
     true

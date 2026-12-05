@@ -152,7 +152,9 @@ Annotation marks do not disturb it: they wrap text nodes inside the `<code>`, so
 
 For each reference, with the pin that applies to it:
 
-- A pin is turned into a full sha once (`git rev-parse --verify <sha>^{commit}`); caches are keyed on the full sha.
+- A pin is turned into a full sha (`git rev-parse --verify <sha>^{commit}`); caches are keyed on the full sha.
+
+  As built: the answer must start with the pin, else `--disambiguate` lists the objects themselves (a branch or tag named like the hex is never read), an annotated tag's id counting as its commit; the answer is asked again after 30 s.
 
   A pin naming an unknown repository is ignored and logged; a sha missing from the local repository falls back to today's file, and the popup says so.
 - Without a repository prefix, every root of the note's entry is searched: a pinned repository at its pin, the others at today's tracked files.
