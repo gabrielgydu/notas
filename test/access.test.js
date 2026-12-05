@@ -192,7 +192,9 @@ test('the listings never show a hidden path', async () => {
 /* ---------- what a project holds is not the app ---------- */
 
 test('the app page allows no inline script; every answer is nosniff', async () => {
-  for (const pathname of ['/', '/index.html', '/p/x']) {
+  // Every address that serves the page carries the policy, the odd spellings
+  // of index.html included: the page works at any of them.
+  for (const pathname of ['/', '/index.html', '/p/x', '/index.html/', '/index.html//', '/vendor/../index.html']) {
     const r = await get(s, pathname);
     assert.equal(r.status, 200, pathname);
     const csp = r.headers['content-security-policy'];

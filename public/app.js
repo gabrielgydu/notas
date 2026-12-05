@@ -155,6 +155,12 @@
   // A <style> shown in a code block is already escaped and doesn't match.
   const STYLE_BLOCK = /<style\b[^>]*>[\s\S]*?<\/style\s*>/gi;
 
+  // A <meta http-equiv="refresh"> navigates as soon as it is inserted, and no
+  // CSP can stop it: a note could send the reader anywhere with no click. A
+  // raw <meta> tag is shown as text instead; one in a code span is already
+  // escaped. Run after STYLE_BLOCK, whose cut could join the halves of one.
+  const META_TAG = /<(?=meta\b)/gi;
+
   // Answers the page's HTML and, for every task-list box in it, the key of the
   // line it stands on (public/tasks.js). marked walks its tokens and draws its
   // boxes in the same order, so box data-task="i" is keys[i].
@@ -193,7 +199,7 @@
     md.walkTokens(tokens, (t) => {
       if (t.type === 'list_item' && t.task) keys.push(NotasTasks.taskKey(t.raw.split('\n')[0]));
     });
-    return { html: md.parser(tokens).replace(STYLE_BLOCK, ''), keys };
+    return { html: md.parser(tokens).replace(STYLE_BLOCK, '').replace(META_TAG, '&lt;'), keys };
   }
 
   /* ---------- task checkboxes ----------

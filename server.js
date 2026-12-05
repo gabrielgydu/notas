@@ -1507,12 +1507,10 @@ const handler = async (req, res) => {
 
     // Static assets: /vendor/* from vendor dir, everything else from public.
     let abs;
-    let extra = {};
     if (p.startsWith('/vendor/')) {
       abs = safeJoin(path.join(ROOT, 'vendor'), p.slice('/vendor/'.length));
-    } else if (p === '/' || !path.extname(p) || p === '/index.html') {
+    } else if (p === '/' || !path.extname(p)) {
       abs = path.join(ROOT, 'public', 'index.html');
-      extra = { 'Content-Security-Policy': APP_CSP };
     } else {
       abs = safeJoin(path.join(ROOT, 'public'), p.slice(1));
     }
@@ -1520,6 +1518,10 @@ const handler = async (req, res) => {
       res.writeHead(400, { 'Content-Type': 'text/plain' });
       return res.end('bad request');
     }
+    // The policy goes with the file, not with the address: /index.html/ is
+    // index.html too, and a page served without it lets a note's markup script
+    // the origin.
+    const extra = /\.html?$/i.test(abs) ? { 'Content-Security-Policy': APP_CSP } : {};
     return await sendFile(req, res, abs, extra);
   } catch (err) {
     console.error('[notas]', err);

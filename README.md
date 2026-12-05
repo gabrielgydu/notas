@@ -100,6 +100,10 @@ Run on Notas' origin, any of them would have every right the reader has, `~` inc
 
 So the app page is served with a Content-Security-Policy: script only from Notas' own files and the one mermaid build it loads, no inline script, no event-handler attributes, no `javascript:` links, no plugins, no `<base>`.
 
+The policy goes with the file, not the address, so `/index.html/` carries it too.
+
+A policy cannot stop `<meta http-equiv="refresh">`, which would send the reader to another address with no click; a raw `<meta>` tag in a note is shown as text.
+
 `/api/raw` sandboxes everything it serves except a PDF (`Content-Security-Policy: sandbox`, so a page or SVG opened from a note renders without script), and serves `.js`, `.css` and `.json` as plain text.
 
 Every answer carries `X-Content-Type-Options: nosniff`, so a note or a JSON reply never runs as a script even when a page asks for one.
