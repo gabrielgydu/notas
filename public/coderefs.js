@@ -127,6 +127,8 @@
      list item or table cell. Answers `[{ at, text, pin, cont }]`: `at` is the
      item's index, `text` what to resolve (a continuation's is its
      reference's path with its own lines), `pin` the pins in force for it. */
+  const FILE_LINE = /^\S+(?::|#L)\d/;
+
   function assign(items) {
     const pins = new Map();
     const last = new Map(); // block → { ref, pin }
@@ -144,6 +146,9 @@
         return;
       }
       const cont = parseCont(item.code);
+      // A file:line that is no reference (a note, a Dockerfile) still ends
+      // the chain: a `:52` after it means its line, not an older file's.
+      if (!cont && FILE_LINE.test(String(item.code).trim())) last.delete(item.block);
       const prev = cont && last.get(item.block);
       if (prev) out.push({ at, text: joinCont(prev.ref, cont), pin: prev.pin, cont: true });
     });

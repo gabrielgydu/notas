@@ -528,6 +528,8 @@ cont  := ":" line [ "-" line ]          (continues the previous ref in the same 
 - `…/report/[id]/ReportPage.tsx` asks for a suffix match only.
 - A bare `` `:207` `` or `` `:516-527` `` continues the nearest reference before it in the same paragraph, list item or table cell, with that reference's file and pin.
 
+  A `file:line` that is no reference, such as `Dockerfile:12` or a note's `days/x.md:40`, ends the chain: a `:14` after it is plain code.
+
 Globs (`*.sh`), commands (`md2pdf.py --no-toc`), `..` and line 0 are not references.
 
 ### Resolving
@@ -556,6 +558,10 @@ A pinned reference reads the file as it was at that commit.
 
 When the repository has no such commit, today's file is read and the popup says so; when the file did not exist at the pin, today's is read too, with a notice.
 
+A pin's commit is asked about again every 30 s, so one that arrives with a pull is found, and one that leaves with a re-clone or a gc is reported missing at the next read.
+
+A pin is a commit id, even where a branch or a tag has the same name.
+
 A note without pins reads today's files.
 
 ### Endpoints
@@ -566,6 +572,10 @@ Four JSON POSTs, for this PC only:
 
   The browser sends what it found in the page; the server never reads the note.
 - `POST /api/code/snippet` with `{ project, path, ref, pin }` answers the lines around the reference (6 before, 6 after; a range up to 40 lines whole, longer ones cut; the first 20 lines when there is no line), and for a pinned reference whether those lines changed since the pin (`changed`) and whether the file is gone today (`gone`).
+
+  A line over 1,000 characters is cut, and says so (`clipped`), so a minified file cannot stall the page.
+
+  New line endings, or a newline given to the last line, change no line; a file that became binary has changed.
 - `POST /api/code/open` with `{ project, path, ref, pin }` resolves the reference again, maps a pinned line to today's file, and runs the open command; it answers `{ line, changed, from }` (`from`: the line as the note wrote it, when it was mapped).
 
   It takes a reference, never a path, so it can only open a file the resolver finds.
@@ -629,7 +639,7 @@ npm test         # node --test test/*.test.js
 
 Every server a test starts runs on scratch data made by the test (`test/support.js`): its own projects file, its own `~` root and its own code roots, through `NOTAS_PROJECTS`, `NOTAS_BROWSE_ROOT` and `NOTAS_CODEROOTS`.
 
-The code-reference tests build their git repositories in a scratch folder and run the server with a hostile git config (colours forced, an external diff that fails, hunks merged), so no user setting can change what it reads.
+The code-reference tests build their git repositories in a scratch folder and run the server with a hostile git config (colours forced, an external diff that fails, hunks merged, every file marked `-diff`), so no user setting can change what it reads.
 
 None of them ever reads the notes this server serves day to day.
 

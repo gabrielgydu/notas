@@ -12,7 +12,7 @@ const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
-const { scratchDir, startServer, stopServer, postJSON, request } = require('./support.js');
+const { scratchDir, startServer, stopServer, postJSON, request, until } = require('./support.js');
 const { mapLine, parseHunks } = require('../code.js');
 
 const data = fs.realpathSync(scratchDir());
@@ -20,6 +20,7 @@ const P = (...p) => path.join(data, ...p);
 let s;
 let A; // svc's first commit
 let B; // svc's second commit
+let G; // gone's second commit, garbage-collected by its test
 
 const GIT_ENV = {
   ...process.env,
@@ -31,6 +32,11 @@ const GIT_ENV = {
   GIT_COMMITTER_EMAIL: 'test@example.com',
 };
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, env: GIT_ENV }).toString().trim();
+const REAL_GIT = execFileSync('sh', ['-c', 'command -v git']).toString().trim();
+const gitCalls = (verb) => {
+  const log = fs.existsSync(P('git.log')) ? fs.readFileSync(P('git.log'), 'utf8') : '';
+  return log.split('\n').filter((l) => l.split(' ').includes(verb)).length;
+};
 
 function write(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -70,6 +76,8 @@ before(async () => {
     'big.json': 'a'.repeat(5 * 1024 * 1024 + 10),
     'bin.ts': 'abc\0def\n',
     'dir/x.ts': 'inside x\n',
+    'crlf.ts': numbered('crlf', 10).replace(/\n/g, '\r\n'),
+    'nonl.ts': numbered('nonl', 10).slice(0, -1),
   });
   fs.symlinkSync('../../outside/secret.ts', path.join(svc, 'link.ts'));
   git(svc, 'add', 'link.ts');
@@ -83,9 +91,15 @@ before(async () => {
   fs.rmSync(path.join(svc, 'old.ts'));
   // What `[id]` would match as a glob changes; the [id] page itself does not.
   write(path.join(svc, 'app/(group)/i/page.tsx'), 'glob bait changed\n');
+  // Line endings turned to LF, and a last line added after one that had no
+  // newline: neither changes a line that was there.
+  write(path.join(svc, 'crlf.ts'), numbered('crlf', 10));
+  write(path.join(svc, 'nonl.ts'), numbered('nonl', 11));
   git(svc, 'add', '-A');
   git(svc, 'commit', '-q', '-m', 'second');
   B = git(svc, 'rev-parse', 'HEAD');
+  // A tag named like A's short id, on B: git reads it before the commit.
+  git(svc, 'tag', A.slice(0, 11), B);
   // The working tree: an untracked file, and a tracked folder swapped for a
   // link that leads out of the repository.
   write(path.join(svc, 'untracked.ts'), 'untracked\n');
@@ -93,9 +107,19 @@ before(async () => {
   fs.symlinkSync('../../outside', path.join(svc, 'dir'));
 
   makeRepo(P('repos', 'web'), { 'next.config.ts': 'web config\n', 'src/proxy.ts': 'web proxy\n' });
+  makeRepo(P('repos', 'gone'), { 'vanish.ts': 'today\n' });
+  write(P('repos', 'gone', 'vanish.ts'), 'at the pin\n');
+  git(P('repos', 'gone'), 'commit', '-q', '-am', 'to be lost');
+  G = git(P('repos', 'gone'), 'rev-parse', 'HEAD');
+  git(P('repos', 'gone'), 'reset', '-q', '--hard', 'HEAD~1');
   makeRepo(P('tools', 'cond'), { 'src/speccer/cli.py': numbered('cli', 3) });
 
+  // More repositories than the server keeps commit listings for (12).
+  for (let k = 1; k <= 13; k++) makeRepo(P('many', `m${k}`), { [`only${k}.ts`]: `m${k}\n` });
+  write(P('notes', 'many', 'n.md'), '# many\n');
+
   write(P('coderoots.json'), JSON.stringify({
+    [P('notes', 'many')]: [P('many', '*')],
     [P('notes', 'acme')]: [P('repos', '*'), P('tools', 'cond')],
     [P('notes')]: [P('tools', 'cond')],
   }));
@@ -103,8 +127,12 @@ before(async () => {
   write(P('gitconfig'), [
     '[color]', '\tui = always', '\tdiff = always',
     '[diff]', '\texternal = /bin/false', '\tinterHunkContext = 10', '\tnoprefix = true', '\trenames = copies',
-    '[core]', '\tquotePath = true', '\tfsmonitor = true', '\tuntrackedCache = true',
+    '[core]', '\tquotePath = true', '\tfsmonitor = true', '\tuntrackedCache = true', `\tattributesFile = ${P('attributes')}`,
   ].join('\n') + '\n');
+  write(P('attributes'), '* -diff\n');
+  // Every git the server starts, logged: what a request costs.
+  write(P('bin', 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${P('git.log')}'\nexec '${REAL_GIT}' "$@"\n`);
+  fs.chmodSync(P('bin', 'git'), 0o755);
 
   s = await startServer({
     NOTAS_PROJECTS: P('projects.json'),
@@ -112,6 +140,7 @@ before(async () => {
     NOTAS_CODEROOTS: P('coderoots.json'),
     GIT_CONFIG_GLOBAL: P('gitconfig'),
     GIT_CONFIG_NOSYSTEM: '1',
+    PATH: `${P('bin')}:${process.env.PATH}`,
   });
 });
 
@@ -204,6 +233,41 @@ test('a pin reads the file at its commit', async () => {
   assert.deepEqual(await one('proxy.ts', `svc@${short}`), { i: 0, status: 'ambiguous', count: 3 });
 });
 
+test('a pin is a commit id, even where a tag has the same name', async () => {
+  const pin = `svc@${A.slice(0, 11)}`;
+  const r = await one('inbox.service.ts:5', pin);
+  assert.deepEqual([r.sha, r.at], [A, A.slice(0, 11)]);
+  assert.equal((await snippet('inbox.service.ts:5', pin)).json.lines[5 - 1], 'svc line 5');
+});
+
+test('one listing per commit per request, however many pins a note carries', async () => {
+  // Each reference is looked for in all 13 repositories, each at its pin.
+  const pins = Array.from({ length: 13 }, (_, k) => `m${k + 1}@${git(P('many', `m${k + 1}`), 'rev-parse', '--short=9', 'HEAD')}`).join(' ');
+  const refs = Array.from({ length: 52 }, (_, i) => ({ text: `only${(i % 13) + 1}.ts:1`, pin: pins }));
+  const note = { project: 'Notes', path: 'many/n.md' };
+  for (let round = 0; round < 3; round++) {
+    const before = gitCalls('ls-tree');
+    const out = await resolve(refs, note);
+    assert.ok(out.every((r) => r.status === 'ok' && r.sha), JSON.stringify(out[0]));
+    const listed = gitCalls('ls-tree') - before;
+    assert.ok(listed <= 13, `round ${round}: ${listed} listings`);
+  }
+});
+
+test('a pinned commit that leaves the clone reads as missing at once', async () => {
+  const pin = `gone@${G.slice(0, 9)}`;
+  const before = (await snippet('vanish.ts:1', pin)).json;
+  assert.deepEqual([before.lines, before.sha], [['at the pin'], G]);
+  // The commit leaves: unreachable, then pruned.
+  git(P('repos', 'gone'), 'reflog', 'expire', '--expire=now', '--all');
+  git(P('repos', 'gone'), 'gc', '-q', '--prune=now');
+  const after = await snippet('vanish.ts:1', pin);
+  assert.equal(after.status, 200, after.body);
+  assert.deepEqual([after.json.lines, after.json.sha, after.json.notice], [['today'], null, 'pin-missing']);
+  const r = await one('vanish.ts:1', pin);
+  assert.deepEqual([r.status, r.sha, r.notice], ['ok', null, 'pin-missing']);
+});
+
 test('a pin this repository lacks falls back to today, and says so; an unknown repository is ignored', async () => {
   const missing = await one('inbox.service.ts:5', 'svc@deadbeef0');
   assert.deepEqual([missing.status, missing.sha, missing.notice], ['ok', null, 'pin-missing']);
@@ -240,6 +304,27 @@ test('a pinned snippet shows the pinned file, and whether its lines changed sinc
   // The diff names the file literally: `[id]` is not a glob for `i`.
   const route = (await snippet('app/(group)/[id]/page.tsx:1', pin)).json;
   assert.deepEqual([route.lines, route.changed], [['the id page'], false]);
+  // A range changed if any of its lines did.
+  assert.equal((await snippet('inbox.service.ts:8-10', pin)).json.changed, true);
+  assert.equal((await snippet('inbox.service.ts:4-6', pin)).json.changed, false);
+  // Line endings, or a newline given to the last line, change no line.
+  const crlf = (await snippet('crlf.ts:5', pin)).json;
+  assert.deepEqual([crlf.lines[5 - crlf.from], crlf.changed], ['crlf 5', false]);
+  assert.equal((await snippet('nonl.ts:10', pin)).json.changed, false);
+});
+
+test('a line longer than 1,000 characters is cut, and says so', async () => {
+  const pin = `svc@${A.slice(0, 9)}`;
+  const short = (await snippet('inbox.service.ts:5', pin)).json;
+  assert.equal(short.clipped, false);
+  write(P('repos', 'web', 'min.js'), 'x'.repeat(5000) + '\n');
+  git(P('repos', 'web'), 'add', 'min.js');
+  git(P('repos', 'web'), 'commit', '-q', '-m', 'a minified file');
+  const r = await until(async () => {
+    const x = await snippet('min.js:1');
+    return x.status === 200 && x.json;
+  }, 7000, 'min.js to be listed');
+  assert.deepEqual([r.lines[0].length, r.clipped], [1000, true]);
 });
 
 test('ranges up to 40 lines come whole, longer ones cut; no line shows the top', async () => {

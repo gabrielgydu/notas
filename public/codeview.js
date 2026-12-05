@@ -187,6 +187,7 @@
     if (data.gone) out.push(`movido ou apagado desde @${data.at}`);
     else if (data.changed) out.push(`${data.end ? 'estas linhas mudaram' : 'esta linha mudou'} desde @${data.at}`);
     if (data.cut) out.push(`intervalo cortado em ${data.end - data.line + 1} linhas`);
+    if (data.clipped) out.push('linhas longas cortadas em 1.000 caracteres');
     return out;
   }
 
@@ -222,7 +223,8 @@
   }
 
   function linesHTML(data) {
-    const lang = langOf(data.ext);
+    // A cut line is a minified file's: colouring it would only cost time.
+    const lang = data.clipped ? null : langOf(data.ext);
     let rows = null;
     if (lang) {
       try {

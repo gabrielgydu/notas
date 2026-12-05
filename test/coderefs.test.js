@@ -176,3 +176,24 @@ test('assign: a bare :207 continues the nearest reference before it, in its bloc
     { at: 8, text: 'b.ts:9', pin: 'svc@1111111', cont: true },
   ]);
 });
+
+test('assign: a file:line that is no reference ends the chain', () => {
+  const P1 = {};
+  const out = R.assign([
+    { code: 'services/api/src/app.ts:5', block: P1 },
+    { code: 'Dockerfile:12', block: P1 }, // not a code file, but a file and a line
+    { code: ':14', block: P1 }, // means the Dockerfile's line: plain code
+    { code: 'inbox.service.ts:206', block: P1 },
+    { code: 'days/20260115.md#L40', block: P1 },
+    { code: ':52-60', block: P1 },
+    { code: 'inbox.service.ts:206', block: P1 },
+    { code: 'foo()', block: P1 }, // no line: skipped over, as before
+    { code: ':207', block: P1 },
+  ]);
+  assert.deepEqual(out, [
+    { at: 0, text: 'services/api/src/app.ts:5', pin: '', cont: false },
+    { at: 3, text: 'inbox.service.ts:206', pin: '', cont: false },
+    { at: 6, text: 'inbox.service.ts:206', pin: '', cont: false },
+    { at: 8, text: 'inbox.service.ts:207', pin: '', cont: true },
+  ]);
+});

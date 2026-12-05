@@ -31,10 +31,14 @@ const BEFORE = 6; // lines of context around a reference
 const AFTER = 6;
 const MAX_RANGE = 40; // longer ranges are cut
 const HEAD = 20; // lines shown for a reference without a line
-const TODAY_TTL = 5000; // ms a working-tree listing is reused
-const TREES = 4; // commit listings kept (one can run to megabytes)
-const REPOS_TTL = 10000; // ms before `dir/*` is listed again
-const MISS_TTL = 30000; // ms before an unknown sha is asked about again
+const MAX_LINE = 1000; // characters of a line sent; a minified file is cut
+const TREES = 12; // commit listings kept (one can run to megabytes parsed)
+// How long an answer is reused, in ms. A test passes its own.
+const TTL = {
+  today: 5000, // a working-tree listing
+  repos: 10000, // the repositories of a `dir/*`
+  sha: 30000, // a pin's commit, found or not: a pull can bring it, a gc take it
+};
 const OPEN_WAIT = 5000; // ms an open command may run before it counts as started
 
 const expandHome = (p) => (p === '~' || p.startsWith('~/') ? path.join(os.homedir(), p.slice(1)) : p);
@@ -57,7 +61,7 @@ function realSync(p) {
  * two with the same name in one entry are a config error, logged and
  * skipped. */
 
-function createRoots(file, log) {
+function createRoots(file, log, ttl) {
   let entries = [];
   const repoCache = new Map(); // entry key → { at, repos }
   const warned = new Set();
@@ -121,7 +125,7 @@ function createRoots(file, log) {
 
   function reposOf(entry) {
     const hit = repoCache.get(entry.key);
-    if (hit && Date.now() - hit.at < REPOS_TTL) return hit.repos;
+    if (hit && Date.now() - hit.at < ttl.repos) return hit.repos;
     const byName = new Map();
     for (const given of entry.specs.flatMap(expand)) {
       const name = path.basename(given);
@@ -149,11 +153,12 @@ function createRoots(file, log) {
   }
 
   load();
-  // Reloaded on change, like projects.json.
+  // Reloaded on change, like projects.json. The watch alone does not keep a
+  // process alive: a script that reads a few references can end.
   fs.watchFile(file, { interval: 2000 }, () => {
     load();
     log(`coderoots: ${file} reloaded`);
-  });
+  }).unref();
   return { entryFor, warn };
 }
 
@@ -209,15 +214,15 @@ function parseListing(buf) {
   return { files, byBase };
 }
 
-function createGit() {
+function createGit(ttl) {
   const today = new Map(); // root → { at, listing: Promise }
   const trees = new Map(); // root\0sha → Promise, oldest first
-  const shas = new Map(); // root\0sha → { at, full: Promise }
+  const shas = new Map(); // root\0pin → { at, full: Promise }
 
-  // The tracked files of the working tree, re-listed after TODAY_TTL.
+  // The tracked files of the working tree, re-listed after ttl.today.
   function todayListing(root) {
     const hit = today.get(root);
-    if (hit && Date.now() - hit.at < TODAY_TTL) return hit.listing;
+    if (hit && Date.now() - hit.at < ttl.today) return hit.listing;
     const listing = git(root, ['ls-files', '-z', '-s']).then(parseListing);
     const entry = { at: Date.now(), listing };
     today.set(root, entry);
@@ -242,38 +247,59 @@ function createGit() {
   }
 
   // A pin's sha as the full commit id, or null when this repository has no
-  // such commit (or the short form is ambiguous). A miss is asked again
-  // after MISS_TTL: the commit may arrive with the next pull.
+  // such commit (or the short form is ambiguous). Asked again after ttl.sha
+  // either way: a missing commit may arrive with the next pull, and a found
+  // one may leave with a re-clone or a gc.
   function fullSha(root, sha) {
     if (!/^[0-9a-f]{7,40}$/.test(sha)) return Promise.resolve(null);
     const key = `${root}\0${sha}`;
     const hit = shas.get(key);
-    if (hit && (hit.ok || Date.now() - hit.at < MISS_TTL)) return hit.full;
-    const entry = { at: Date.now(), ok: false };
-    entry.full = git(root, ['rev-parse', '--verify', '--quiet', `${sha}^{commit}`])
-      .then((out) => {
-        const full = String(out).trim();
-        if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(full)) return null;
-        entry.ok = true;
-        return full;
-      })
-      .catch(() => null);
+    if (hit && Date.now() - hit.at < ttl.sha) return hit.full;
+    const entry = { at: Date.now(), full: commitOf(root, sha).catch(() => null) };
     shas.set(key, entry);
     return entry.full;
+  }
+
+  // rev-parse reads a branch or tag named like the hex before the commit it
+  // abbreviates. Such an answer is set aside for the objects themselves,
+  // which --disambiguate lists without reading any ref.
+  async function commitOf(root, sha) {
+    const isFull = (s) => /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(s);
+    const out = String(await git(root, ['rev-parse', '--verify', '--quiet', `${sha}^{commit}`]).catch(() => '')).trim();
+    if (isFull(out) && out.startsWith(sha)) return out;
+    const ids = String(await git(root, ['rev-parse', `--disambiguate=${sha}`]).catch(() => ''))
+      .split('\n')
+      .filter(isFull);
+    const commits = [];
+    for (const id of ids) {
+      if (String(await git(root, ['cat-file', '-t', id])).trim() === 'commit') commits.push(id);
+    }
+    return commits.length === 1 ? commits[0] : null;
+  }
+
+  // After git failed to read a pinned commit (gone with a re-clone or a gc),
+  // it is asked about again on the next look, not after ttl.sha.
+  function forget(root, pin, sha) {
+    shas.delete(`${root}\0${pin}`);
+    if (sha) trees.delete(`${root}\0${sha}`);
   }
 
   // The hunks between a commit's copy of a file and the working tree's.
   async function hunks(root, sha, file) {
     // --inter-hunk-context=0: a user's diff.interHunkContext would merge
     // nearby hunks, and a moved line between them would read as changed.
+    // --text: a -diff or binary attribute would answer "Binary files differ",
+    // no hunks, every line in place; both copies are known to be text.
+    // --ignore-cr-at-eol: a file turned from CRLF to LF, or given its last
+    // newline, has not changed a line.
     const out = await git(root, [
       'diff', '-U0', '--inter-hunk-context=0', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames',
-      sha, '--', file,
+      '--text', '--ignore-cr-at-eol', sha, '--', file,
     ]);
     return parseHunks(String(out));
   }
 
-  return { todayListing, treeListing, fullSha, hunks };
+  return { todayListing, treeListing, fullSha, forget, hunks };
 }
 
 /* ---------- line mapping ----------
@@ -370,9 +396,10 @@ const READ_ERRORS = {
 
 /* ---------- the resolver ---------- */
 
-function createCode({ file, log = (m) => console.warn(`[notas] ${m}`) } = {}) {
-  const roots = createRoots(file, log);
-  const g = createGit();
+function createCode({ file, log = (m) => console.warn(`[notas] ${m}`), ttl = {} } = {}) {
+  const ttls = { ...TTL, ...ttl };
+  const roots = createRoots(file, log, ttls);
+  const g = createGit(ttls);
 
   // `{ status: 'ok', repo, path, line, end, sha, at, notice }`, or
   // `{ status: 'ambiguous', count }`, or `{ status: 'none' }`.
@@ -380,7 +407,9 @@ function createCode({ file, log = (m) => console.warn(`[notas] ${m}`) } = {}) {
   //   at     — the pin as the note wrote it, for display; null if none
   //   notice — 'pin-missing' (the repository has no such commit) or
   //            'absent-at-pin' (no such file there; today's is shown)
-  async function resolve(entry, text, pinText) {
+  // `memo`: one listing per commit for a whole request, whatever the LRU
+  // drops meanwhile; a note may pin more commits than it keeps.
+  async function resolve(entry, text, pinText, memo = new Map()) {
     const ref = CodeRefs.parseRef(text);
     if (!ref || !entry || !entry.repos.length) return { status: 'none' };
     const pins = new Map();
@@ -406,13 +435,30 @@ function createCode({ file, log = (m) => console.warn(`[notas] ${m}`) } = {}) {
         : entry.repos.map((repo) => ({ repo, rel: ref.path, exactOnly: false }));
     }
 
+    const treeOf = (root, sha) => {
+      const key = `${root}\0${sha}`;
+      if (!memo.has(key)) memo.set(key, g.treeListing(root, sha));
+      return memo.get(key);
+    };
+
     // Each repository at its pin, or today when it has none (or when asked).
+    // A commit git cannot list any more counts as missing.
     const look = (today) =>
       Promise.all(
         targets.map(async (t) => {
           const pinned = !today && pins.get(t.repo.name);
-          const sha = pinned ? await g.fullSha(t.repo.root, pinned) : null;
-          const listing = sha ? await g.treeListing(t.repo.root, sha) : await g.todayListing(t.repo.root);
+          let sha = pinned ? await g.fullSha(t.repo.root, pinned) : null;
+          let listing = null;
+          if (sha) {
+            try {
+              listing = await treeOf(t.repo.root, sha);
+            } catch (e) {
+              roots.warn(`code: ${t.repo.name}@${pinned}: ${e.stderr || e.message}`);
+              g.forget(t.repo.root, pinned, sha);
+              sha = null;
+            }
+          }
+          if (!listing) listing = await g.todayListing(t.repo.root);
           return { ...t, sha, missing: Boolean(pinned && !sha), listing };
         })
       );
@@ -458,9 +504,9 @@ function createCode({ file, log = (m) => console.warn(`[notas] ${m}`) } = {}) {
 
   // A failure inside one reference (a broken repository, a git that times
   // out) leaves it plain code; the note still renders.
-  async function resolveSafe(entry, text, pinText) {
+  async function resolveSafe(entry, text, pinText, memo) {
     try {
-      return await resolve(entry, text, pinText);
+      return await resolve(entry, text, pinText, memo);
     } catch (e) {
       roots.warn(`code: ${text}: ${e.stderr || e.message}`);
       return { status: 'none' };
@@ -471,21 +517,45 @@ function createCode({ file, log = (m) => console.warn(`[notas] ${m}`) } = {}) {
 
   async function resolveAll(noteReal, refs) {
     const entry = roots.entryFor(noteReal);
-    return Promise.all(refs.map(async ({ i, text, pin }) => ({ i, ...publicOf(await resolveSafe(entry, text, pin)) })));
+    const memo = new Map();
+    return Promise.all(refs.map(async ({ i, text, pin }) => ({ i, ...publicOf(await resolveSafe(entry, text, pin, memo)) })));
+  }
+
+  // A pinned read that git fails (the commit left with a re-clone or a gc,
+  // after the pin was resolved) is tried once more, with the pin asked about
+  // afresh: it then reads as missing, and today's file is shown.
+  async function withRetry(noteReal, text, pin, work) {
+    const r = await resolveSafe(roots.entryFor(noteReal), text, pin);
+    if (r.status !== 'ok') return { status: 404, error: r.status === 'ambiguous' ? 'referência ambígua' : 'referência não encontrada' };
+    try {
+      return await work(r);
+    } catch (e) {
+      if (!r.sha) throw e;
+      roots.warn(`code: ${text} at ${r.at}: ${e.stderr || e.message}`);
+      g.forget(r._repo.root, r.at, r.sha);
+      const again = await resolveSafe(roots.entryFor(noteReal), text, pin);
+      if (again.status !== 'ok') return { status: 404, error: 'referência não encontrada' };
+      return work(again);
+    }
   }
 
   // Whether a pinned file's lines moved or changed since the pin. `gone`:
   // git no longer tracks the file under that path (renamed or deleted).
+  // Today's copy is diffed only when it is text and not too big; one that
+  // became binary has changed every line, one too big is not known.
   async function sincePin(r, lines) {
     const today = await g.todayListing(r._repo.root);
-    if (!today.files.has(r.path)) return { gone: true, changed: null };
+    if (!today.files.has(r.path)) return { gone: true, changed: null, hunks: null };
+    const disk = await todayFile(r._repo, r.path);
+    if (disk.error) return { gone: disk.error === 'missing', changed: null, hunks: null };
+    if ((await headOf(disk.abs)).includes(0)) return { gone: false, changed: lines.length ? true : null, hunks: null };
     const hunks = await g.hunks(r._repo.root, r.sha, r.path);
     return { gone: false, changed: lines.length ? lines.some((n) => mapLine(hunks, n).changed) : null, hunks };
   }
 
-  async function snippet(noteReal, text, pin) {
-    const r = await resolveSafe(roots.entryFor(noteReal), text, pin);
-    if (r.status !== 'ok') return { status: 404, error: r.status === 'ambiguous' ? 'referência ambígua' : 'referência não encontrada' };
+  const snippet = (noteReal, text, pin) => withRetry(noteReal, text, pin, snippetOf);
+
+  async function snippetOf(r) {
     const read = await readAt(r._repo, r.path, r.sha);
     if (read.error) return { status: 422, error: READ_ERRORS[read.error] || read.error };
     const all = read.text.split('\n');
@@ -505,6 +575,13 @@ function createCode({ file, log = (m) => console.warn(`[notas] ${m}`) } = {}) {
       from = Math.max(1, r.line - BEFORE);
       to = Math.min(total, end + AFTER);
     }
+    let clipped = false;
+    const lines = all.slice(from - 1, to).map((l) => {
+      l = l.replace(/\r$/, '');
+      if (l.length <= MAX_LINE) return l;
+      clipped = true;
+      return l.slice(0, MAX_LINE);
+    });
     const out = {
       repo: r.repo,
       path: r.path,
@@ -512,9 +589,10 @@ function createCode({ file, log = (m) => console.warn(`[notas] ${m}`) } = {}) {
       line: r.line,
       end: r.line && end !== r.line ? end : null,
       cut,
+      clipped,
       total,
       from,
-      lines: all.slice(from - 1, to).map((l) => l.replace(/\r$/, '')),
+      lines,
       at: r.at,
       sha: r.sha,
       notice: r.notice,
@@ -535,15 +613,15 @@ function createCode({ file, log = (m) => console.warn(`[notas] ${m}`) } = {}) {
   //   line    — the line to open (1 for a reference without one)
   //   changed — the pinned line itself changed since the pin
   //   from    — the line as the note wrote it, when it was mapped from a pin
-  async function locate(noteReal, text, pin) {
-    const r = await resolveSafe(roots.entryFor(noteReal), text, pin);
-    if (r.status !== 'ok') return { status: 404, error: r.status === 'ambiguous' ? 'referência ambígua' : 'referência não encontrada' };
+  const locate = (noteReal, text, pin) => withRetry(noteReal, text, pin, locateOf);
+
+  async function locateOf(r) {
     let line = r.line || 1;
     let changed = false;
     if (r.sha) {
       const since = await sincePin(r, []);
       if (since.gone) return { status: 409, error: 'movido ou apagado desde o pin' };
-      if (r.line) ({ line, changed } = mapLine(since.hunks, r.line));
+      if (r.line && since.hunks) ({ line, changed } = mapLine(since.hunks, r.line));
     }
     const disk = await todayFile(r._repo, r.path);
     if (disk.error) return { status: 422, error: READ_ERRORS[disk.error] };
