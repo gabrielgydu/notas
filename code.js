@@ -635,8 +635,9 @@ function createCode({ file, log = (m) => console.warn(`[notas] ${m}`), ttl = {} 
 /* ---------- opening a file ----------
  *
  * The command is a template: split into arguments first, the placeholders
- * {line} and {file} filled after, so a path with a space stays one argument
- * and no shell ever reads the path. The default runs nvim in a new st window
+ * {line} and {file} filled after, so a path with a space stays one argument.
+ * A placeholder written inside a `sh -c` script would still be read by that
+ * shell; a template passes them after the script, as positional arguments. The default runs nvim in a new st window
  * through systemd-run, which puts it in its own unit: started directly it
  * would sit in notas.service's control group, and KillMode=control-group
  * would close it at every restart. zsh -l gives nvim the PATH from

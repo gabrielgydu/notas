@@ -13,7 +13,7 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { scratchDir, startServer, stopServer, postJSON, request, until } = require('./support.js');
-const { mapLine, parseHunks } = require('../code.js');
+const { mapLine, parseHunks, createCode } = require('../code.js');
 
 const data = fs.realpathSync(scratchDir());
 const P = (...p) => path.join(data, ...p);
@@ -118,10 +118,16 @@ before(async () => {
   for (let k = 1; k <= 13; k++) makeRepo(P('many', `m${k}`), { [`only${k}.ts`]: `m${k}\n` });
   write(P('notes', 'many', 'n.md'), '# many\n');
 
+  // Two repositories named svc for one folder: a config error.
+  makeRepo(P('dup', 'svc'), { 'dup.ts': 'dup\n' });
+  write(P('notes', 'dup', 'n.md'), '# dup\n');
+
+  // The shorter key first: the longest one must win by length, not order.
   write(P('coderoots.json'), JSON.stringify({
+    [P('notes')]: [P('tools', 'cond')],
     [P('notes', 'many')]: [P('many', '*')],
     [P('notes', 'acme')]: [P('repos', '*'), P('tools', 'cond')],
-    [P('notes')]: [P('tools', 'cond')],
+    [P('notes', 'dup')]: [P('repos', 'svc'), P('dup', 'svc')],
   }));
   write(P('projects.json'), JSON.stringify({ Notes: P('notes'), Acme: P('notes', 'acme') }));
   write(P('gitconfig'), [
@@ -141,6 +147,7 @@ before(async () => {
     GIT_CONFIG_GLOBAL: P('gitconfig'),
     GIT_CONFIG_NOSYSTEM: '1',
     PATH: `${P('bin')}:${process.env.PATH}`,
+    HOME: data,
   });
 });
 
@@ -185,12 +192,33 @@ test('a path from a root beats a suffix; several of either are ambiguous', async
   assert.equal((await one('v2/src/proxy.ts')).path, 'services/v2/src/proxy.ts');
 });
 
-test('absolute paths count inside a repository only', async () => {
+test('absolute and ~/ paths count inside a repository only, and exactly', async () => {
   const r = await one(`${P('repos', 'svc', 'services', 'core', 'src', 'inbox.service.ts')}:3`);
   assert.equal(r.status, 'ok');
   assert.equal(r.path, 'services/core/src/inbox.service.ts');
   assert.equal((await one(P('outside', 'secret.ts'))).status, 'none');
   assert.equal((await one(P('repos', 'svc') + '/')).status, 'none');
+  // No suffix for an absolute path: this one names a file that is not there.
+  assert.equal((await one(P('repos', 'svc', 'inbox.service.ts'))).status, 'none');
+  // The server runs with HOME set to the scratch folder.
+  const home = await one('~/repos/svc/services/core/src/inbox.service.ts:3');
+  assert.deepEqual([home.status, home.repo, home.path, home.line], ['ok', 'svc', 'services/core/src/inbox.service.ts', 3]);
+  assert.equal((await one('~/outside/secret.ts')).status, 'none');
+  assert.equal((await one('~/repos/svc/inbox.service.ts')).status, 'none');
+});
+
+test('a suffix starts at a /; …/ never picks a repository by name', async () => {
+  assert.equal((await one('core/src/inbox.service.ts')).status, 'ok');
+  assert.equal((await one('re/src/inbox.service.ts')).status, 'none');
+  assert.equal((await one('…/svc/next.config.ts')).status, 'none');
+  assert.deepEqual(await one('…/src/proxy.ts'), { i: 0, status: 'ambiguous', count: 3 });
+});
+
+test('two repositories with one name are both skipped, and logged', async () => {
+  const dup = { project: 'Notes', path: 'dup/n.md' };
+  assert.equal((await one('inbox.service.ts', '', dup)).status, 'none');
+  assert.equal((await one('dup.ts', '', dup)).status, 'none');
+  assert.match(s.log(), /two repositories named svc under ".*dup", both skipped/);
 });
 
 test('hidden folders and route folders resolve; [id] is not a glob', async () => {
@@ -372,10 +400,14 @@ test('a hover never writes the repository: .git/index stays as it was', async ()
   const index = path.join(svc, '.git', 'index');
   const hash = () => crypto.createHash('sha256').update(fs.readFileSync(index)).digest('hex');
   const before = { hash: hash(), mtime: fs.statSync(index).mtimeMs };
+  // Nothing new in .git either: no lock, and no fsmonitor daemon (the hostile
+  // config switches it on; each git call would start one).
+  const entries = fs.readdirSync(path.join(svc, '.git')).sort();
   assert.equal((await snippet('inbox.service.ts:10', `svc@${A.slice(0, 9)}`)).status, 200);
   await resolve(['inbox.service.ts:3', 'proxy.ts']);
   assert.deepEqual({ hash: hash(), mtime: fs.statSync(index).mtimeMs }, before);
-  assert.deepEqual(fs.readdirSync(path.join(svc, '.git')).filter((f) => f.endsWith('.lock')), []);
+  assert.deepEqual(fs.readdirSync(path.join(svc, '.git')).sort(), entries);
+  assert.deepEqual(entries.filter((f) => f.startsWith('fsmonitor--daemon') || f.endsWith('.lock')), []);
 });
 
 /* ---------- who may ask ---------- */
@@ -444,4 +476,31 @@ test('mapLine: before, after and inside hunks', () => {
   assert.deepEqual(mapLine(grow, 4), { line: 4, changed: true });
   assert.deepEqual(mapLine(grow, 6), { line: 9, changed: false });
   assert.deepEqual(mapLine([], 7), { line: 7, changed: false });
+});
+
+/* ---------- what is re-read, and when ---------- */
+
+// In this process, with short lifetimes: the server's are seconds long.
+test('a new repository, a new commit and a changed config are all seen', async () => {
+  const dir = P('ttl');
+  const note = path.join(dir, 'notes', 'n.md');
+  makeRepo(path.join(dir, 'repos', 't1'), { 'a1.ts': 'a\n' });
+  const roots = path.join(dir, 'coderoots.json');
+  write(roots, JSON.stringify({ [path.join(dir, 'notes')]: [path.join(dir, 'repos', '*')] }));
+  const code = createCode({ file: roots, log: () => {}, ttl: { repos: 40, today: 40 } });
+  const status = async (text) => (await code.resolveAll(note, [{ i: 0, text }]))[0].status;
+  assert.equal(await status('a1.ts'), 'ok');
+  // A repository added under dir/*.
+  makeRepo(path.join(dir, 'repos', 't2'), { 'b2.ts': 'b\n' });
+  assert.equal(await status('b2.ts'), 'none');
+  await until(async () => (await status('b2.ts')) === 'ok', 2000, 't2 to be listed');
+  // A file committed today.
+  write(path.join(dir, 'repos', 't1', 'c1.ts'), 'c\n');
+  git(path.join(dir, 'repos', 't1'), 'add', 'c1.ts');
+  git(path.join(dir, 'repos', 't1'), 'commit', '-q', '-m', 'c1');
+  await until(async () => (await status('c1.ts')) === 'ok', 2000, 'c1.ts to be listed');
+  // The config itself, rewritten: watched every 2 s.
+  makeRepo(path.join(dir, 'other', 'o1'), { 'o1.ts': 'o\n' });
+  write(roots, JSON.stringify({ [path.join(dir, 'notes')]: [path.join(dir, 'repos', '*'), path.join(dir, 'other', 'o1')] }));
+  await until(async () => (await status('o1.ts')) === 'ok', 6000, 'the config to be reloaded');
 });

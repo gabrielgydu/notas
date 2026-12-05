@@ -2,7 +2,7 @@
 
 Written 2026-12-04; revised the same day after a review by a Fable agent (15 findings, all folded in below).
 
-Status: decided, not built.
+Status: phases 0–3 built and deployed (2026-12-04); phase 4 written as a patch for review, not applied (see its section).
 
 ## Goal
 
@@ -156,9 +156,8 @@ For each reference, with the pin that applies to it:
 
   A pin naming an unknown repository is ignored and logged; a sha missing from the local repository falls back to today's file, and the popup says so.
 - Without a repository prefix, every root of the note's entry is searched: a pinned repository at its pin, the others at today's tracked files.
-- An exact path is answered by `git cat-file -e <sha>:<path>` (or a stat, unpinned) with no listing; most references are exact paths.
-- A suffix needs a listing: `git ls-tree -r -z --name-only <sha>` (immutable, kept in a small LRU of a few trees), or `git ls-files -z` for today (cached for 5 s).
-- Exactly one match → resolved; several → `ambiguous`, no popup; none at the pin but one today → today's file, with the missing-sha notice; none anywhere → plain code.
+- As built, every lookup uses a listing with file modes, `git ls-tree -r -z <sha>` or `git ls-files -z -s` for today (cached for 5 s), since only regular files may resolve; commit listings are kept in an LRU of 12 and listed once per request.
+- Exactly one match → resolved; several → `ambiguous`, no popup; none at the pin but one today → today's file, with the `absent-at-pin` notice; a pin the clone lacks → today's file, with the `pin-missing` notice; none anywhere → plain code.
 
 A reference unique at its pin stays unique forever, because the tree at a commit never changes.
 

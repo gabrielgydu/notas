@@ -574,7 +574,7 @@ A note without pins reads today's files.
 
 ### Endpoints
 
-Four JSON POSTs, for this PC only:
+Three JSON POSTs, for this PC only:
 
 - `POST /api/code/resolve` with `{ project, path, refs: [{ i, text, pin }] }` answers each reference's `status` (`ok`, `ambiguous`, `none`), and for `ok` its `repo`, `path`, `line`, `end`, the commit it is read at (`sha`, null for today) and any `notice`.
 
@@ -631,7 +631,9 @@ Env vars:
 - `NOTAS_CODEROOTS` (default `coderoots.json` next to `server.js`; which repositories notes may cite).
 - `NOTAS_OPEN_CMD` (what the open button runs; default `systemd-run --user --collect --quiet -- /usr/local/bin/st -e zsh -lc 'exec nvim "+$1" -- "$2"' notas {line} {file}`).
 
-  The template is split into arguments the way a shell would, quotes included, and `{line}` and `{file}` are filled in after, so a path is always one argument and no shell reads it.
+  The template is split into arguments the way a shell would, quotes included, and `{line}` and `{file}` are filled in after, so each is always one argument to the command.
+
+  Inside a shell script (after `-c`) a placeholder would become part of the script's text, and the shell would read the path: pass them as positional arguments (`"$1"`, `"$2"`) after the script, as the default does.
 
   The default goes through `systemd-run` so the editor is not in `notas.service`'s control group, and through `zsh -l` so nvim gets the `PATH` from `~/.zprofile`.
 

@@ -274,6 +274,15 @@ test('a request from another address is not direct, even without the proxy', asy
     assert.deepEqual(list.map((p) => p.name), ['Proj']);
     const r = await get(lan, `/api/file?${query({ project: '~', path: 'note.md' })}`, { Host: 'notas' });
     assert.equal(r.status, 404);
+    // The code endpoints answer this PC only, whatever the Host says.
+    for (const [p, body] of [
+      ['/api/code/resolve', { project: 'Proj', path: 'a/note.md', refs: [] }],
+      ['/api/code/snippet', { project: 'Proj', path: 'a/note.md', ref: 'x.ts' }],
+      ['/api/code/open', { project: 'Proj', path: 'a/note.md', ref: 'x.ts' }],
+    ]) {
+      const c = await postJSON(lan, p, body, { Host: 'notas' });
+      assert.deepEqual([c.status, c.json.error], [403, 'código só neste PC'], p);
+    }
   } finally {
     await stopServer(lan);
   }

@@ -4,7 +4,8 @@
 //
 // A server started here never reads the real projects.json, the real home
 // folder or the real coderoots.json: each defaults to an empty scratch copy
-// unless the test passes its own.
+// unless the test passes its own. Nor does it open a real editor: the open
+// command defaults to one that fails.
 
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
@@ -66,6 +67,7 @@ async function startServer(env = {}, { host = '127.0.0.1' } = {}) {
       NOTAS_CODEROOTS: coderoots,
       NOTAS_ORIGINS: '',
       NOTAS_WRITERS: '',
+      NOTAS_OPEN_CMD: '/bin/false {line} {file}',
       ...env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
