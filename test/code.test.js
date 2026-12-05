@@ -314,7 +314,8 @@ test('a bad note or a bad body is refused', async () => {
     [{ project: 'Acme', path: 'missing.md', refs }, 404],
     [{ project: 'Acme', path: '../outside/secret.ts', refs }, 400],
     [{ project: 'Acme', path: 'day.txt', refs }, 400],
-    [{ project: 'Notes', path: '.hidden/h.md', refs }, 403],
+    // The code endpoints answer this PC only, and this PC reads hidden notes.
+    [{ project: 'Notes', path: '.hidden/h.md', refs }, 200],
     [{ ...ACME, refs: 'x' }, 400],
     [{ ...ACME, refs: [{ i: 'a', text: 'x.ts' }] }, 400],
     [{ ...ACME, refs: [{ i: 0, text: 'x'.repeat(1001) }] }, 400],

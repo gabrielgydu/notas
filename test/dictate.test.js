@@ -362,11 +362,12 @@ test('our origins, the same host, NOTAS_ORIGINS and no Origin are let in', async
 
 test('a same-host Origin counts only on a name notas knows', async () => {
   // DNS rebinding: a hostile page whose name now resolves to 127.0.0.1 sends
-  // its own name as both Host and Origin.
+  // its own name as both Host and Origin. The Host check refuses it before
+  // the Origin is looked at.
   for (const host of ['rebind.attacker.example', `rebind.attacker.example:${real.port}`]) {
-    const r = await rawUpgrade(real, { Host: host, Origin: `http://${host}` });
-    r.socket.destroy();
+    const r = await refused(real, { Host: host, Origin: `http://${host}` });
     assert.equal(r.status, 403, host);
+    assert.equal(r.body.error, 'host não permitido', host);
   }
   // The listed names (NOTAS_ORIGINS included) keep it, on any port.
   for (const host of [`localhost:${real.port}`, `notas:${real.port}`, 'extra.example:8080']) {

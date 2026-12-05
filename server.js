@@ -455,11 +455,13 @@ function projectFor(req, name) {
   return project;
 }
 
-// A named project never serves a hidden path (.git, .env, .obsidian…): its
-// listings hide them and no note links into one. "~" keeps them, for this PC
-// only, because notas-open links into ~/.claude, ~/.cache and ~/.local.
-const hiddenIn = (project, abs) =>
-  !project.browse && path.relative(project.root, abs).split(path.sep).some((seg) => seg.startsWith('.'));
+// A hidden path (.git, .env, .obsidian…) of a named project is refused to
+// anything but this PC: its listings hide them and no note links into one.
+// This PC reads the same files through "~" anyway, and notas-open maps a file
+// to the deepest named project, hidden folders included (~/notes/.claude/…).
+const hiddenIn = (req, project, abs) =>
+  !project.browse && !isDirect(req) &&
+  path.relative(project.root, abs).split(path.sep).some((seg) => seg.startsWith('.'));
 
 /* ---------- writes (annotations) ----------
  *
@@ -859,7 +861,6 @@ async function codeNote(req, body) {
   if (!project) return { status: 404, error: 'unknown project' };
   const abs = safeJoin(project.root, typeof body.path === 'string' ? body.path : '');
   if (!abs || fileKind(abs) !== 'md') return { status: 400, error: 'bad path' };
-  if (hiddenIn(project, abs)) return { status: 403, error: 'caminho oculto' };
   try {
     return { real: await fsp.realpath(abs) };
   } catch {
@@ -918,8 +919,9 @@ const STDIN_BACKLOG = 10 * 16000 * 2;
  * open in the browser could connect to ws://127.0.0.1/api/dictate (canWrite
  * passes every direct localhost request), stream audio through the paid
  * provider and read the transcript back. A missing Origin is a non-browser
- * local client. Only on one of HOSTNAMES may an Origin pass by matching the
- * request's own Host (notas on another port). */
+ * local client. An Origin that matches the request's own Host passes (notas on
+ * another port): the Host check has already made sure that is one of ours, so
+ * a rebound name never gets this far. */
 function originAllowed(req) {
   const origin = req.headers.origin;
   if (origin === undefined) return true;
@@ -929,7 +931,7 @@ function originAllowed(req) {
   } catch {
     return false; // "null" (sandboxed frames, file://) and garbage
   }
-  if (HOSTNAMES.has(url.hostname) && url.host === String(req.headers.host || '').toLowerCase()) return true;
+  if (url.host === String(req.headers.host || '').toLowerCase()) return true;
   return ORIGINS.has(origin.toLowerCase());
 }
 
@@ -1268,7 +1270,34 @@ function contentDisposition(name) {
   return `inline; filename="${ascii}"; filename*=UTF-8''${ext}`;
 }
 
-async function sendFile(req, res, abs) {
+/* What a project holds is not Notas: a saved web page, an SVG, a script in
+ * ~/Downloads. Served on this origin as it is, it would run with every right
+ * the reader has, "~" included. So /api/raw never answers with a type that
+ * runs as script, and sandboxes everything but a PDF (the
+ * browser's viewer is the point there, and its script has no access to the
+ * origin): a page or SVG opened from a note still renders, with no script. */
+const RAW_AS_TEXT = new Set(['.js', '.mjs', '.cjs', '.css', '.json', '.webmanifest']);
+
+function rawHeaders(abs) {
+  const ext = path.extname(abs).toLowerCase();
+  const head = {};
+  if (RAW_AS_TEXT.has(ext)) head['Content-Type'] = 'text/plain; charset=utf-8';
+  if (ext !== '.pdf') head['Content-Security-Policy'] = 'sandbox';
+  return head;
+}
+
+/* The app's own page. No inline script and no event-handler attributes run,
+ * so markup in a note (marked passes raw HTML through) cannot script the
+ * origin; script comes from this server's own files and the one mermaid
+ * build renderMermaid loads. */
+const APP_CSP = [
+  "script-src 'self' https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "frame-ancestors 'self'",
+].join('; ');
+
+async function sendFile(req, res, abs, extra = {}) {
   let st;
   try {
     st = await fsp.stat(abs);
@@ -1288,6 +1317,7 @@ async function sendFile(req, res, abs) {
     // end) and then only the pages on screen. Without ranges it has to pull the
     // whole file before drawing page 1 — minutes for a 300 MB scan over the tailnet.
     'Accept-Ranges': 'bytes',
+    ...extra,
   };
 
   const range = parseRange(req.headers.range, st.size);
@@ -1330,6 +1360,9 @@ async function sendFile(req, res, abs) {
 
 const handler = async (req, res) => {
   try {
+    // Every answer is taken as the type it says: a note or a JSON reply served
+    // as text never runs as a script, even from a <script src> on this origin.
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     // Before anything else, the URL parse included: see "who may ask".
     if (!hostAllowed(req)) return sendJSON(res, 403, { error: 'host não permitido' });
     let url;
@@ -1361,7 +1394,7 @@ const handler = async (req, res) => {
       const rel = url.searchParams.get('path') || '';
       const abs = rel === '' ? project.root : safeJoin(project.root, rel);
       if (!abs) return sendJSON(res, 400, { error: 'bad path' });
-      if (hiddenIn(project, abs)) return sendJSON(res, 403, { error: 'caminho oculto' });
+      if (hiddenIn(req, project, abs)) return sendJSON(res, 403, { error: 'caminho oculto' });
       return sendJSON(res, 200, await listDir(abs, rel));
     }
 
@@ -1370,9 +1403,9 @@ const handler = async (req, res) => {
       if (!project) return sendJSON(res, 404, { error: 'unknown project' });
       const abs = safeJoin(project.root, url.searchParams.get('path') || '');
       if (!abs) return sendJSON(res, 400, { error: 'bad path' });
-      if (hiddenIn(project, abs)) return sendJSON(res, 403, { error: 'caminho oculto' });
+      if (hiddenIn(req, project, abs)) return sendJSON(res, 403, { error: 'caminho oculto' });
 
-      if (p === '/api/raw') return await sendFile(req, res, abs);
+      if (p === '/api/raw') return await sendFile(req, res, abs, rawHeaders(abs));
 
       // Only markdown goes through the reader. A PDF handed to /api/file would
       // be read whole as utf8 — 300 MB of mojibake, and mdt asked to expand it.
@@ -1458,10 +1491,12 @@ const handler = async (req, res) => {
 
     // Static assets: /vendor/* from vendor dir, everything else from public.
     let abs;
+    let extra = {};
     if (p.startsWith('/vendor/')) {
       abs = safeJoin(path.join(ROOT, 'vendor'), p.slice('/vendor/'.length));
-    } else if (p === '/' || !path.extname(p)) {
+    } else if (p === '/' || !path.extname(p) || p === '/index.html') {
       abs = path.join(ROOT, 'public', 'index.html');
+      extra = { 'Content-Security-Policy': APP_CSP };
     } else {
       abs = safeJoin(path.join(ROOT, 'public'), p.slice(1));
     }
@@ -1469,7 +1504,7 @@ const handler = async (req, res) => {
       res.writeHead(400, { 'Content-Type': 'text/plain' });
       return res.end('bad request');
     }
-    return await sendFile(req, res, abs);
+    return await sendFile(req, res, abs, extra);
   } catch (err) {
     console.error('[notas]', err);
     return sendJSON(res, 500, { error: 'internal error' });

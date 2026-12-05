@@ -84,8 +84,9 @@ async function stopServer(s) {
   await once(s.proc, 'exit');
 }
 
-// One request; answers { status, headers, body, json }. `headers` replaces
-// the defaults, Host included, so a test can send any Host or none.
+// One request; answers { status, headers, body, json }. `headers` is merged
+// over the defaults, so a test can send any Host; for no Host at all, use
+// rawRequest.
 function request(s, method, pathname, { headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
     const req = http.request(

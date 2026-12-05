@@ -58,6 +58,8 @@ tailscale serve --bg --https=8443 http://127.0.0.1:7777
 (Port 443 was already taken by another serve; PWAs need HTTPS for the
 service worker, which tailscale provides with a valid ts.net cert.)
 
+Then put that URL in `NOTAS_ORIGINS` in the service unit (`Environment=NOTAS_ORIGINS=https://<machine>.<tailnet>.ts.net:8443`): Notas answers only the names it knows, and without it every request through the tailnet gets 403 `host não permitido`.
+
 On the iPhone: open the URL in Safari → Share → **Add to Home Screen**.
 Installs as a standalone app (manifest + icons in `public/`). A service
 worker (`public/sw.js`) precaches the app shell and keeps every note read
@@ -80,13 +82,29 @@ A website that rebinds its own name to 127.0.0.1 would otherwise be same-origin 
 
 `~` (the whole home folder) answers only this PC: a request without `X-Forwarded-For` that comes from a loopback address.
 
-Through the tailnet it is an unknown project, and `/api/projects` lists it (as `{ "name": "~", "browse": true }`) only where it can be opened, so the phone shows no `~` pill.
+Through the tailnet it is an unknown project, and `/api/projects` lists it (as `{ "name": "~", "root": "<home>", "browse": true }`) only where it can be opened, so the phone shows no `~` pill; a `~` link opened there says so and shows Recentes.
 
-A named project never serves a hidden path (`.git`, `.env`, `.obsidian/…`): `/api/ls`, `/api/file`, `/api/stat` and `/api/raw` answer 403 `caminho oculto`.
+A named project serves a hidden path (`.git`, `.env`, `.obsidian/…`) to this PC only: through the tailnet `/api/ls`, `/api/file`, `/api/stat` and `/api/raw` answer 403 `caminho oculto`.
 
-Its listings already hid them, and no note links into one.
+Its listings hide them everywhere.
 
-`~` keeps hidden paths for this PC, because `notas-open` links into `~/.claude/skills/…`, `~/.cache/…` and `~/.local/state/…`.
+This PC reads the same files through `~` anyway, and `notas-open` maps a file to the deepest named project, hidden folders included (`~/notes/.claude/…`, `~/notes/acme/misc/.snap/…`).
+
+`~` keeps hidden paths for this PC too, because `notas-open` links into `~/.claude/skills/…`, `~/.cache/…` and `~/.local/state/…`.
+
+### What a project holds is not the app
+
+A note may carry raw HTML (marked passes it through), and a project may hold web pages, SVGs and scripts: `~/Downloads` is a project.
+
+Run on Notas' origin, any of them would have every right the reader has, `~` included; the checks above cannot tell them from the app.
+
+So the app page is served with a Content-Security-Policy: script only from Notas' own files and the one mermaid build it loads, no inline script, no event-handler attributes, no `javascript:` links, no plugins, no `<base>`.
+
+`/api/raw` sandboxes everything it serves except a PDF (`Content-Security-Policy: sandbox`, so a page or SVG opened from a note renders without script), and serves `.js`, `.css` and `.json` as plain text.
+
+Every answer carries `X-Content-Type-Options: nosniff`, so a note or a JSON reply never runs as a script even when a page asks for one.
+
+The theme script that runs before first paint is a file, `public/theme.js`, for the same reason.
 
 ## Features
 
@@ -567,7 +585,7 @@ Env vars:
 - `NOTAS_HOST` (default 127.0.0.1 — set `0.0.0.0` to reach it from the phone on the same network; there is no auth, so only do that on trusted networks).
 - `NOTAS_WRITERS` (comma-separated Tailscale logins allowed to write through `tailscale serve`; default none — see the write rules above).
 - `NOTAS_STT_BIN` (default `~/.local/bin/stt`; the stt command dictation runs).
-- `NOTAS_ORIGINS` (comma-separated extra origins allowed to open the dictation socket, e.g. the tailnet URL `https://<machine>.<tailnet>.ts.net:8443`).
+- `NOTAS_ORIGINS` (comma-separated extra origins, e.g. the tailnet URL `https://<machine>.<tailnet>.ts.net:8443`): their host names are the only extra `Host` values Notas answers, on every request, and the origins may open the dictation socket.
 - `NOTAS_DICTATE_IDLE_MS` (default 30000; how long a dictation session may go without audio before it is ended).
 - `NOTAS_PROJECTS` (default `projects.json` next to `server.js`; the projects file. Unlike the default, a file named here never falls back to the example).
 - `NOTAS_BROWSE_ROOT` (default the home folder; the root of `~`).

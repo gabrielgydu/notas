@@ -1020,7 +1020,11 @@
       const segs = rest.split('/').map(decodeURIComponent);
       const project = segs.shift();
       const relPath = segs.join('/');
-      if (!getProjectByName(project)) return showRecentes();
+      if (!getProjectByName(project)) {
+        // "~" exists only on this PC; a link to it opened on the phone lands here.
+        toast(project === '~' ? '~ só está disponível neste PC' : `projeto desconhecido: ${project}`);
+        return showRecentes();
+      }
       if (state.current !== project) {
         state.current = project;
         localStorage.setItem('notas-project', project);

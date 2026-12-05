@@ -1,7 +1,8 @@
 'use strict';
 // Who may read what: every request must name notas in its Host, "~" (the home
-// folder) answers only this PC, and a named project never serves a hidden
-// path. All against scratch folders made here.
+// folder) answers only this PC, a named project serves a hidden path to this
+// PC only, and what a project holds is never served as active content on the
+// app's origin. All against scratch folders made here.
 //
 //   npm test
 
@@ -10,7 +11,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { scratchDir, startServer, stopServer, get, rawRequest, query } = require('./support.js');
+const { scratchDir, startServer, stopServer, get, postJSON, rawRequest, query } = require('./support.js');
 
 const data = scratchDir();
 const home = path.join(data, 'home');
@@ -62,6 +63,30 @@ test('any other Host is refused, on every path', async () => {
       assert.equal(r.json.error, 'host não permitido');
     }
   }
+});
+
+test('a write with a foreign Host is refused before it is read', async () => {
+  // The case the Host check exists for: a rebound page is same-origin, so it
+  // can send JSON without a preflight.
+  const bodies = {
+    '/api/create': { project: 'Proj', path: 'a', name: 'rebound' },
+    '/api/annotate': { project: 'Proj', path: 'a/note.md', type: 'hl', quote: 'project note' },
+    '/api/annotate/delete': { project: 'Proj', path: 'a/note.md', id: 'zzzz' },
+    '/api/annotate/color': { project: 'Proj', path: 'a/note.md', id: 'zzzz', color: 'green' },
+    '/api/annotate/edit': { project: 'Proj', path: 'a/note.md', id: 'zzzz', note: 'x' },
+    '/api/task': { project: 'Proj', path: 'a/note.md', index: 0, done: true },
+    '/api/code/resolve': { project: 'Proj', path: 'a/note.md', refs: [] },
+  };
+  const before = fs.readFileSync(path.join(proj, 'a', 'note.md'), 'utf8');
+  for (const [pathname, body] of Object.entries(bodies)) {
+    for (const host of ['evil.example', `evil.example:${s.port}`]) {
+      const r = await postJSON(s, pathname, body, { Host: host });
+      assert.equal(r.status, 403, `${host} ${pathname}`);
+      assert.equal(r.json.error, 'host não permitido');
+    }
+  }
+  assert.equal(fs.readFileSync(path.join(proj, 'a', 'note.md'), 'utf8'), before);
+  assert.deepEqual(fs.readdirSync(path.join(proj, 'a')).sort(), ['.env.md', 'note.md']);
 });
 
 test('a malformed or missing Host is refused, and the server stays up', async () => {
@@ -123,27 +148,38 @@ test('"~" keeps its hidden paths for a direct request', async () => {
   const r = await api('/api/file', { project: '~', path: '.config/secret.md' });
   assert.equal(r.status, 200);
   assert.match(r.json.content, /hidden in home/);
-  assert.equal((await api('/api/raw', { project: '~', path: '.config/secret.md' })).status, 200);
-  assert.equal((await api('/api/raw', { project: '~', path: '.config/secret.md' }, PROXIED)).status, 404);
+  // notas-open checks every link it builds through /api/stat.
+  for (const pathname of ['/api/file', '/api/stat', '/api/raw']) {
+    const params = { project: '~', path: '.config/secret.md' };
+    assert.equal((await api(pathname, params)).status, 200, `direct ${pathname}`);
+    assert.equal((await api(pathname, params, PROXIED)).status, 404, `proxied ${pathname}`);
+    assert.equal((await api(pathname, params, { Host: 'evil.example' })).status, 403, `foreign Host ${pathname}`);
+  }
+  assert.equal((await api('/api/ls', { project: '~', path: '.config' })).status, 200);
+  assert.equal((await api('/api/ls', { project: '~', path: '.config' }, PROXIED)).status, 404);
 });
 
 /* ---------- hidden paths in a named project ---------- */
 
-test('a named project refuses every hidden path, direct or proxied', async () => {
+test('a named project serves a hidden path to this PC only', async () => {
+  // notas-open maps a file to the deepest named project, hidden folders
+  // included (~/notes/.claude/…); this PC reads the same file through "~".
   const hidden = ['.hidden/x.md', 'a/.env.md', 'a/../.hidden/x.md', './.hidden/x.md'];
-  for (const headers of [{}, PROXIED]) {
-    for (const rel of hidden) {
-      for (const pathname of ['/api/file', '/api/stat', '/api/raw']) {
-        const r = await api(pathname, { project: 'Proj', path: rel }, headers);
-        assert.equal(r.status, 403, `${pathname} ${rel} ${JSON.stringify(headers)}`);
-        assert.equal(r.json.error, 'caminho oculto');
-      }
+  for (const rel of hidden) {
+    for (const pathname of ['/api/file', '/api/stat', '/api/raw']) {
+      const params = { project: 'Proj', path: rel };
+      assert.equal((await api(pathname, params)).status, 200, `direct ${pathname} ${rel}`);
+      const r = await api(pathname, params, PROXIED);
+      assert.equal(r.status, 403, `proxied ${pathname} ${rel}`);
+      assert.equal(r.json.error, 'caminho oculto');
+      assert.equal((await api(pathname, params, { Host: 'evil.example' })).status, 403, `foreign Host ${pathname} ${rel}`);
     }
-    assert.equal((await api('/api/ls', { project: 'Proj', path: '.hidden' }, headers)).status, 403);
-    // What is not hidden still reads.
-    assert.equal((await api('/api/file', { project: 'Proj', path: 'a/note.md' }, headers)).status, 200);
-    assert.equal((await api('/api/ls', { project: 'Proj', path: 'a' }, headers)).status, 200);
   }
+  assert.equal((await api('/api/ls', { project: 'Proj', path: '.hidden' })).status, 200);
+  assert.equal((await api('/api/ls', { project: 'Proj', path: '.hidden' }, PROXIED)).status, 403);
+  // What is not hidden still reads through the tailnet.
+  assert.equal((await api('/api/file', { project: 'Proj', path: 'a/note.md' }, PROXIED)).status, 200);
+  assert.equal((await api('/api/ls', { project: 'Proj', path: 'a' }, PROXIED)).status, 200);
 });
 
 test('the listings never show a hidden path', async () => {
@@ -151,6 +187,68 @@ test('the listings never show a hidden path', async () => {
   assert.doesNotMatch(tree, /hidden|\.env/);
   const ls = (await api('/api/ls', { project: 'Proj', path: 'a' })).json.map((n) => n.name);
   assert.deepEqual(ls, ['note.md']);
+});
+
+/* ---------- what a project holds is not the app ---------- */
+
+test('the app page allows no inline script; every answer is nosniff', async () => {
+  for (const pathname of ['/', '/index.html', '/p/x']) {
+    const r = await get(s, pathname);
+    assert.equal(r.status, 200, pathname);
+    const csp = r.headers['content-security-policy'];
+    assert.match(csp, /script-src 'self' https:\/\/cdn\.jsdelivr\.net\/npm\/mermaid@11\/dist\/mermaid\.min\.js(;|$)/, pathname);
+    assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval/);
+    assert.match(csp, /object-src 'none'/);
+    assert.match(csp, /base-uri 'none'/);
+    // Nothing inline in the page itself: the theme script is a file.
+    assert.doesNotMatch(r.body, /<script>|<script\s[^>]*>\s*[^<\s]/);
+  }
+  for (const pathname of ['/', '/app.js', '/api/projects', `/api/file?${query({ project: 'Proj', path: 'a/note.md' })}`]) {
+    assert.equal((await get(s, pathname)).headers['x-content-type-options'], 'nosniff', pathname);
+  }
+});
+
+test('/api/raw serves nothing that runs on this origin', async () => {
+  const files = {
+    'raw/page.html': ['<script>fetch("/api/projects")</script>', 'text/html; charset=utf-8', 'sandbox'],
+    'raw/pic.svg': ['<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>', 'image/svg+xml', 'sandbox'],
+    'raw/run.js': ['fetch("/api/projects")', 'text/plain; charset=utf-8', 'sandbox'],
+    'raw/look.css': ['body{}', 'text/plain; charset=utf-8', 'sandbox'],
+    'raw/data.json': ['{}', 'text/plain; charset=utf-8', 'sandbox'],
+    'raw/note.md': ['# n', 'text/plain; charset=utf-8', 'sandbox'],
+    'raw/odd.xyz': ['x', 'application/octet-stream', 'sandbox'],
+    'raw/pic.png': ['png', 'image/png', 'sandbox'],
+    // The browser's own viewer is the point of a PDF, and its script has no
+    // access to the origin.
+    'raw/doc.pdf': ['%PDF-1.4', 'application/pdf', undefined],
+  };
+  for (const [rel, [text]] of Object.entries(files)) write(path.join(proj, rel), text);
+  for (const [rel, [, type, csp]] of Object.entries(files)) {
+    const r = await api('/api/raw', { project: 'Proj', path: rel });
+    assert.equal(r.status, 200, rel);
+    assert.equal(r.headers['content-type'], type, rel);
+    assert.equal(r.headers['content-security-policy'], csp, rel);
+    assert.equal(r.headers['x-content-type-options'], 'nosniff', rel);
+  }
+  // A range request carries the same headers.
+  const part = await api('/api/raw', { project: 'Proj', path: 'raw/page.html' }, { Range: 'bytes=0-3' });
+  assert.equal(part.status, 206);
+  assert.equal(part.headers['content-security-policy'], 'sandbox');
+  // The app's own files keep their types.
+  assert.equal((await get(s, '/app.js')).headers['content-type'], 'text/javascript; charset=utf-8');
+  assert.equal((await get(s, '/app.js')).headers['content-security-policy'], undefined);
+});
+
+/* ---------- the projects file ---------- */
+
+test('a missing NOTAS_PROJECTS file serves no project, not the example', async () => {
+  const bare = await startServer({ NOTAS_PROJECTS: path.join(data, 'no-such-projects.json'), NOTAS_BROWSE_ROOT: home });
+  try {
+    assert.deepEqual((await get(bare, '/api/projects')).json, [{ name: '~', root: home, browse: true }]);
+    assert.match(bare.log(), /no projects file at/);
+  } finally {
+    await stopServer(bare);
+  }
 });
 
 /* ---------- a LAN client is not "this PC" ---------- */

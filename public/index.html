@@ -11,19 +11,9 @@
 <meta name="apple-mobile-web-app-title" content="Notas">
 <meta name="theme-color" id="meta-theme" content="#f6f8fa">
 <link rel="stylesheet" href="/styles.css">
-<script>
-  // Set theme and sidebar state before first paint to avoid a flash.
-  (function () {
-    var saved = localStorage.getItem('notas-theme');
-    var theme = saved || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-    document.documentElement.dataset.theme = theme;
-    // status-bar / browser-chrome color follows the desk background
-    document.getElementById('meta-theme').content = theme === 'dark' ? '#0d0d0e' : '#f6f8fa';
-    if (localStorage.getItem('notas-sidebar') === 'collapsed') {
-      document.documentElement.classList.add('sidebar-collapsed');
-    }
-  })();
-</script>
+<!-- Theme and sidebar state before first paint, to avoid a flash. A file, not
+     inline: the page's Content-Security-Policy allows no inline script. -->
+<script src="/theme.js"></script>
 </head>
 <body>
 

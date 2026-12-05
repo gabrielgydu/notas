@@ -267,6 +267,8 @@ Checked 2026-12-04: `/api/raw?project=~&path=.config/user-dirs.dirs` answers 200
 
 Named projects refuse any hidden segment in those endpoints; listings already hide them, and no note links into one.
 
+*Changed after review (2026-12-04): the refusal holds for tailnet requests only. `notas-open` maps a file to the deepest named project, hidden folders included (hundreds of notes under `~/notes` alone, e.g. `~/notes/.claude/commands/…`), so a refusal on this PC broke it while protecting nothing: this PC reads the same files through `~`.*
+
 `~` keeps hidden paths for direct requests: `notas-open` links into `~/.claude/skills/…`, `~/.cache/…` and `~/.local/state/…` (25 such links in past sessions), and with 0b and 0c in place a refusal there would protect nothing.
 
 Tests: a hidden file in a scratch browse root and in a scratch project, through each endpoint, direct, proxied, and with a foreign Host; a malformed Host.
